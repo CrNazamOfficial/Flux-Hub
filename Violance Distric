@@ -3161,7 +3161,7 @@ do
 	if not hookOk then
 		warn("[Silent Aim TOF] hookmetamethod tidak tersedia, silent aim tidak bisa jalan")
 	end
-end
+end)
 
 	-- ============================================================
 	-- 8. AUTO GENERATOR (logic asli + fix check normal/instant)
@@ -6755,7 +6755,6 @@ end)
 		end
 	end)
 	WE_Toggle.Color = WE_Row:Color(WE.Color, function(c) WE.Color = c; for _, d in pairs(WE.Objects) do if d.box then d.box.Color3 = c end end end)
-
 
 -- ============================================================
 -- 11. SURVIVOR ESP
