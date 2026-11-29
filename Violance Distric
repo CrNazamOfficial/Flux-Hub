@@ -3161,7 +3161,8 @@ do
 	if not hookOk then
 		warn("[Silent Aim TOF] hookmetamethod tidak tersedia, silent aim tidak bisa jalan")
 	end
-end)
+end
+
 
 	-- ============================================================
 	-- 8. AUTO GENERATOR (logic asli + fix check normal/instant)
@@ -3726,39 +3727,13 @@ do
 		return out
 	end
 
-	-- FIX: handler harus didaftarkan ke INSTANCE remote (HookRegistry.Handlers[self]), bukan key string.
-	local AB2_Bound = nil
-	local function AB2_Handler(args, self)
-		if AB2.Dead or AB2.Bypass then return nil end
-		local ok, newArgs = pcall(AB2_onFire, self, args)
-		if ok and newArgs then return newArgs end
-		return nil
-	end
-	local function AB2_Unbind()
-		local r = AB2_Bound
-		AB2_Bound = nil
-		if r and HookRegistry.Handlers[r] == AB2_Handler then UnregisterHookHandler(r) end
-	end
-	local function AB2_Rebind()
-		if AB2_Bound and AB2_Bound.Parent then return end
-		local r = nil
-		pcall(function() r = ReplicatedStorage:FindFirstChild(AB2_CFG.RemoteName, true) end)
-		if r == AB2_Bound then return end
-		AB2_Unbind()
-		if r then
-			AB2_Bound = r
-			RegisterHookHandler(r, AB2_Handler)
+	RegisterHookHandler("__AB2__", function(args, self)
+		if not AB2.Bypass and typeof(self) == "Instance" and self.Name == AB2_CFG.RemoteName then
+			local ok, newArgs = pcall(AB2_onFire, self, args)
+			if ok and newArgs then return newArgs end
 		end
-	end
-	AB2.HookOk = EnsureNamecallHook()
-	AB2_Rebind()
-	task.spawn(function()
-		while not AB2.Dead do
-			task.wait(0.5)
-			pcall(AB2_Rebind)
-		end
-		AB2_Unbind()
 	end)
+	AB2.HookOk = EnsureNamecallHook()
 
 	local acc, accSlow = 0, 0
 	table.insert(AB2.Conns, RunService.Heartbeat:Connect(function(dt)
@@ -3837,6 +3812,7 @@ do
 		end
 	end)
 end
+
 
 -- SILENT AIM VEIL
 
@@ -5094,34 +5070,29 @@ end
 
 
 	-- ============================================================
-	-- 5. ANTI BLIND (event-based, ringan)
+	-- 5. ANTI BLIND (logic asli)
 	-- ============================================================
-	local AB = { Enabled = false, Thread = nil, Conns = {} }
-	local function AB_Kill(d)
-		if d.Name == "Blind" and d:IsA("GuiObject") then pcall(function() d:Destroy() end) end
+	local AB = { Enabled = false, Thread = nil }
+	local function AB_Loop()
+		AB.Thread = task.spawn(function()
+			while AB.Enabled do
+				local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
+				if pg then
+					for _, d in ipairs(pg:GetDescendants()) do
+						if d:IsA("GuiObject") and d.Name == "Blind" then pcall(function() d:Destroy() end) end
+					end
+				end
+				task.wait(0.5)
+			end
+		end)
 	end
-	local function AB_Sweep()
-		local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
-		if not pg then return end
-		for _, d in ipairs(pg:GetDescendants()) do AB_Kill(d) end
-	end
-	local function AB_Stop()
-		for _, c in ipairs(AB.Conns) do pcall(function() c:Disconnect() end) end
-		AB.Conns = {}
-		if AB.Thread then pcall(function() task.cancel(AB.Thread) end); AB.Thread = nil end
-	end
-	local AB_Row = Add("Anti Blind")
+		local AB_Row = Add("Anti Blind")
 	AB_Row:Toggle(false, function(state)
 		AB.Enabled = state
-		AB_Stop()
-		if not state then return end
-		local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
-		if pg then table.insert(AB.Conns, pg.DescendantAdded:Connect(AB_Kill)) end
-		AB_Sweep()
-		AB.Thread = task.spawn(function()
-			while AB.Enabled do task.wait(5); pcall(AB_Sweep) end
-		end)
+		if state then AB_Loop()
+		else if AB.Thread then pcall(function() task.cancel(AB.Thread) end); AB.Thread = nil end end
 	end)
+end)
 
 RunTab("Visual", function(Add, Title, AddFeature)
 
@@ -6402,7 +6373,7 @@ end)
 	-- ============================================================
 	-- 8. PALLET ESP (fill solid ikut bentuk objek, abaikan nama berisi kata terlarang)
 	-- ============================================================
-	local PE = { Enabled = false, Objects = {}, Scanned = {}, Conns = {}, Color = Color3.fromRGB(190, 125, 65), ShowHL = true, FillTransparency = 0.60, OutlineTransparency = 1, Exclude = { "crate", "create" } }
+	local PE = { Enabled = false, Objects = {}, Scanned = {}, Conns = {}, Color = Color3.fromRGB(190, 125, 65), ShowHL = true, FillTransparency = 0.60, OutlineTransparency = 1, Exclude = { "crate" } }
 	local function PE_Excluded(name)
 		local n = string.lower(name)
 		for _, w in ipairs(PE.Exclude) do
@@ -6447,8 +6418,6 @@ end)
 			PE_Scan()
 			table.insert(PE.Conns, workspace.DescendantAdded:Connect(function(d)
 				if not PE.Enabled or not d:IsA("Model") then return end
-				local ln = string.lower(d.Name)
-				if not string.find(ln, "pallet", 1, true) or PE_Excluded(d.Name) then return end
 				task.wait(0.3)
 				if PE.Enabled then PE_Handle(d) end
 			end))
@@ -6510,60 +6479,31 @@ local PK_RED_HEX = PK_Hex(PK_CFG.Red)
 local function PK_Red(s)
 	return "<stroke color=\"#FFFFFF\" transparency=\"0.5\"><font color=\"" .. PK_RED_HEX .. "\">" .. PK_Esc(s) .. "</font></stroke>"
 end
-local function PK_IsKillerPlayer(pl)
-	if pl == Players.LocalPlayer then return false end
-	if pl.Team and string.find(string.lower(pl.Team.Name), "killer", 1, true) then return true end
-	local char = pl.Character
-	if char then
-		local okTag, tag = pcall(function() return char:HasTag("Killer") end)
-		if okTag and tag then return true end
-		if char:FindFirstChild("Lookscriptkiller", true) then return true end
-	end
-	return false
-end
 local function PK_KillerPlayer()
-	for _, pl in ipairs(Players:GetPlayers()) do
-		if PK_IsKillerPlayer(pl) then return pl end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= Players.LocalPlayer and p.Team and p.Team.Name == "Killer" then return p end
 	end
 	return nil
 end
--- FIX: cache lama menyimpan hasil KOSONG selamanya kalau perk belum ter-load saat pertama dibaca.
--- Sekarang: hasil kosong tidak di-cache, hasil berisi di-refresh tiap 6 detik. Sumber dibaca dari
--- karakter, Backpack, child player, dan attribute (nama format "NamaPerk 3").
-local PK_Cache = { key = nil, result = {}, t = 0 }
-local function PK_Collect(inst, result, seen)
-	local n, lv = string.match(tostring(inst.Name), "^(.+)%s+(%d+)$")
-	if n then
-		n = string.gsub(n, "^%s+", "")
-		n = string.gsub(n, "%s+$", "")
-		if n ~= "" and not seen[n] then
-			seen[n] = true
-			table.insert(result, { Name = n, Level = lv })
-		end
-	end
-end
-local function PK_ReadPerks(pl)
-	if not pl then return {} end
-	local char = pl.Character
-	local now = os.clock()
-	if PK_Cache.key == char and #PK_Cache.result > 0 and now - PK_Cache.t < 6 then
-		return PK_Cache.result
-	end
+local PK_Cache = { char = nil, result = {} }
+local function PK_ReadPerks(char)
+	if not char then return {} end
+	if PK_Cache.char == char then return PK_Cache.result end
 	local result, seen = {}, {}
-	local roots = { char, pl:FindFirstChild("Backpack"), pl }
-	for _, root in ipairs(roots) do
-		if root then
-			for _, c in ipairs(root:GetDescendants()) do PK_Collect(c, result, seen) end
-			local okA, attrs = pcall(function() return root:GetAttributes() end)
-			if okA and type(attrs) == "table" then
-				for name in pairs(attrs) do PK_Collect({ Name = name }, result, seen) end
+	for _, c in ipairs(char:GetDescendants()) do
+		local n, lv = string.match(tostring(c.Name), "^(.+)%s+(%d+)$")
+		if n then
+			n = string.gsub(n, "^%s+", "")
+			n = string.gsub(n, "%s+$", "")
+			if n ~= "" and not seen[n] then
+				seen[n] = true
+				table.insert(result, { Name = n, Level = lv })
 			end
 		end
 	end
 	table.sort(result, function(a, b) return a.Name < b.Name end)
-	PK_Cache.key = char
+	PK_Cache.char = char
 	PK_Cache.result = result
-	PK_Cache.t = now
 	return result
 end
 local function PK_SetText(label, txt)
@@ -6647,7 +6587,7 @@ local function PK_Update()
 	PK_SetText(PK.Lines[1], "Perks Info")
 	local killer = PK_KillerPlayer()
 	local perks = {}
-	if killer then perks = PK_ReadPerks(killer) end
+	if killer and killer.Character then perks = PK_ReadPerks(killer.Character) end
 	local shown = math.min(#perks, PK_CFG.MaxPerks)
 	for i = 1, PK_CFG.MaxPerks do
 		local lbl = PK.Lines[i + 1]
@@ -6714,16 +6654,14 @@ end)
 				task.delay(1.5, function()
 					if WE.Enabled then WE_Handle(child) end
 				end)
-				return
 			end
-			-- tidak ada part "Bottom": pakai VaultTrigger itu sendiri (tempat vault), bukan bentuk window
-			if child:IsA("BasePart") then bottom = child else return end
+			return
 		end
 		WE.Scanned[win] = true
 		local box = Instance.new("BoxHandleAdornment")
 		box.Name = "WinESP_Fill"
 		box.Adornee = bottom
-		box.Size = bottom.Size + Vector3.new(0.15, 0.15, 0.15)
+		box.Size = bottom.Size + Vector3.new(0.8, 0.8, 0.8)
 		box.Color3 = WE.Color
 		box.Transparency = 0.60
 		box.AlwaysOnTop = true
@@ -6910,7 +6848,6 @@ local function AR_Bind()
 	if AR.Scale == 1 then return end
 	local ok = pcall(function()
 		RunService:BindToRenderStep(AR_NAME, Enum.RenderPriority.Camera.Value + 10, function()
-			if ROLE_KILLER then return end -- otomatis tidak aktif saat Killer
 			local cam = workspace.CurrentCamera
 			if cam then
 				cam.CFrame = cam.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, AR.Scale, 0, 0, 0, 1)
@@ -6955,7 +6892,6 @@ local function CD_Unbind()
 	CD.S2 = nil
 end
 local function CD_Frame(dt)
-	if ROLE_KILLER then CD.S1 = nil; CD.S2 = nil; return end -- otomatis tidak aktif saat Killer
 	local cam = workspace.CurrentCamera
 	local char = Players.LocalPlayer.Character
 	if not cam or not char then CD.S1 = nil; CD.S2 = nil; return end
