@@ -5101,6 +5101,7 @@ end)
 
 RunTab("Visual", function(Add, Title, AddFeature)
 
+
 	-- ============================================================
 	-- 12. VEIL SPEAR LINE (realtime prediksi arah tombak Veil, tidak peduli role)
 	-- ============================================================
@@ -5537,7 +5538,7 @@ RunTab("Visual", function(Add, Title, AddFeature)
 			end)
 		end)
 	end
-
+	
 	-- ============================================================
 	-- 1. FOV KILLER OUTLINE
 	-- ============================================================
