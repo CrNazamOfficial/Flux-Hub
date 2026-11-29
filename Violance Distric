@@ -15,41 +15,28 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
--- ===== GLOBAL ROLE HELPERS =====
-local function LP_IsKiller()
+-- ===== GLOBAL ROLE HELPERS (cached, murah) =====
+local ROLE_KILLER = false
+local function LP_IsKiller() return ROLE_KILLER end
+task.spawn(function()
 	local lp = Players.LocalPlayer
-	if lp.Team and string.find(string.lower(lp.Team.Name), "killer", 1, true) then return true end
-	local char = lp.Character
-	if not char then return false end
-	local ok, res = pcall(function() return char:HasTag("Killer") end)
-	if ok and res then return true end
-	if char:FindFirstChild("Lookscriptkiller", true) then return true end
-	return false
-end
-
-local LP_KILLER_CHARS = {
-	["veil"]    = true,
-	["butcher"] = true,
-	["hidden"]  = true,
-	["jason"]   = true,
-	["myers"]   = true,
-	["cure"]    = true,
-	["masked"]  = true,
-	["abys"]    = true,
-	["jeff"]    = true,
-}
-
-local function LP_KillerChar()
-	local char = Players.LocalPlayer.Character
-	if not char then return nil end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hum then return nil end
-	local name = string.lower(hum.DisplayName ~= "" and hum.DisplayName or char.Name)
-	for k in pairs(LP_KILLER_CHARS) do
-		if string.find(name, k, 1, true) then return k end
+	while true do
+		local k = false
+		local t = lp.Team
+		if t and string.find(string.lower(t.Name), "killer", 1, true) then
+			k = true
+		else
+			local char = lp.Character
+			if char then
+				local ok, res = pcall(function() return char:HasTag("Killer") end)
+				if ok and res then k = true
+				elseif char:FindFirstChild("Lookscriptkiller", true) then k = true end
+			end
+		end
+		ROLE_KILLER = k
+		task.wait(0.5)
 	end
-	return nil
-end
+end)
 -- ===== END GLOBAL ROLE HELPERS =====
 
 local GUI_NAME = "RobloxCoreUI_" .. tostring(math.random(1000, 9999))
@@ -2131,7 +2118,7 @@ local function AP_Attach(kChar)
 		if not p then AP.Attached[kChar] = nil; AP.Tracked[kChar] = nil end
 	end)
 	local c3 = anim.AnimationPlayed:Connect(function(t)
-		if not AP.Cfg.AutoParry then return end
+		if not AP.Cfg.AutoParry or ROLE_KILLER then return end
 		local myChar = Players.LocalPlayer.Character
 		local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
 		local kHRP = kChar:FindFirstChild("HumanoidRootPart")
@@ -2250,13 +2237,15 @@ AP._RingConn = nil
 
 local NP_Row = Add("Auto Parry")
 NP_Row:Toggle(false, function(state)
-	if state and LP_IsKiller() then NP_Row:Toggle(false); return end
 	AP.Cfg.AutoParry = state
 	if state then
 		AP_LazySetup()
 		if not AP._ScanConn then
+			local apF = 0
 			AP._ScanConn = RunService.RenderStepped:Connect(function()
-				if not AP.Cfg.AutoParry then return end
+				apF = apF + 1
+				if apF % 2 ~= 0 then return end
+				if not AP.Cfg.AutoParry or ROLE_KILLER then return end
 				local myChar = Players.LocalPlayer.Character
 				local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
 				if not myHRP then return end
@@ -2604,7 +2593,7 @@ do
 			return o
 		end
 		local flight = (point - fromPos).Magnitude / PROJECTILE_SPEED
-		for _ = 1, 6 do
+		for _ = 1, 4 do
 			local predicted = point + offsetAt(flight + lead)
 			flight = (predicted - fromPos).Magnitude / PROJECTILE_SPEED
 		end
@@ -2652,19 +2641,30 @@ do
 		return BODY_PRIORITY[part.Name] or DEFAULT_PRIORITY
 	end
 
-	local function SamplePoints(part)
-		local sx = part.Size.X * SAMPLE_FRACTION
-		local sy = part.Size.Y * SAMPLE_FRACTION
-		local sz = part.Size.Z * SAMPLE_FRACTION
+	local UPV = Vector3.new(0, 1, 0)
+	local function SamplePoints(part, fromPos)
+		local pos = part.Position
+		local dir = pos - fromPos
+		if dir.Magnitude < 0.01 then return { pos } end
+		dir = dir.Unit
+		local right = dir:Cross(UPV)
+		if right.Magnitude < 0.01 then right = Vector3.new(1, 0, 0) else right = right.Unit end
+		local up = right:Cross(dir).Unit
 		local cf = part.CFrame
+		local hs = part.Size * 0.5
+		local function ext(a)
+			return math.abs(a:Dot(cf.RightVector)) * hs.X + math.abs(a:Dot(cf.UpVector)) * hs.Y + math.abs(a:Dot(cf.LookVector)) * hs.Z
+		end
+		local w = ext(right) * 0.7
+		local h = ext(up) * 0.7
 		return {
-			part.Position,
-			cf:PointToWorldSpace(Vector3.new(sx, 0, 0)),
-			cf:PointToWorldSpace(Vector3.new(-sx, 0, 0)),
-			cf:PointToWorldSpace(Vector3.new(0, sy, 0)),
-			cf:PointToWorldSpace(Vector3.new(0, -sy, 0)),
-			cf:PointToWorldSpace(Vector3.new(0, 0, sz)),
-			cf:PointToWorldSpace(Vector3.new(0, 0, -sz)),
+			pos,
+			pos + up * h,
+			pos - up * h,
+			pos + right * w,
+			pos - right * w,
+			pos + right * w * 0.7 + up * h * 0.7,
+			pos - right * w * 0.7 - up * h * 0.7,
 		}
 	end
 
@@ -2683,7 +2683,7 @@ do
 		table.sort(parts, function(a, b) return PartPriority(a) < PartPriority(b) end)
 		local muzzleOnly = nil
 		for _, part in ipairs(parts) do
-			for _, p in ipairs(SamplePoints(part)) do
+			for _, p in ipairs(SamplePoints(part, fromPos)) do
 				if Visible(fromPos, p, char) then
 					if not camPos or Visible(camPos, p, char) then
 						return p
@@ -2875,8 +2875,7 @@ do
 
 	task.spawn(function()
 		while SHARED.gen == MY_GEN do
-			pcall(StepHit)
-			task.wait(0.03)
+			if hitWatch then pcall(StepHit); task.wait(0.05) else task.wait(0.2) end
 		end
 	end)
 
@@ -2951,8 +2950,7 @@ do
 
 	task.spawn(function()
 		while SHARED.gen == MY_GEN do
-			pcall(RefreshTarget)
-			task.wait(0.1)
+			if AUTO_AIM_ENABLED then pcall(RefreshTarget); task.wait(0.1) else task.wait(0.4) end
 		end
 	end)
 
@@ -3035,6 +3033,7 @@ do
 			pcall(clearLaser)
 			return
 		end
+		if not AUTO_AIM_ENABLED then return end
 		local body = targetBody
 		if body and body.Parent then
 			pcall(UpdateVelocity, body)
@@ -3065,7 +3064,6 @@ do
 
 	local TOF_Row = Add("Silent Aim [ TOF ]")
 	local TOF_Toggle = TOF_Row:Toggle(false, function(state)
-		if state and not LP_IsKiller() then TOF_Toggle.Set(false, true); return end
 		AUTO_AIM_ENABLED = state
 		if not state then
 			hideLaser()
@@ -3618,7 +3616,7 @@ do
 		
 		if isVec and AB2.LastSent and a1 == AB2.LastSent and now - AB2.LastSentT < 0.15 then return nil end
 		if isVec then AB2.Fired = AB2.Fired + 1 end
-		if not AB2.Enabled then return nil end
+		if not AB2.Enabled or not ROLE_KILLER then return nil end
 		
 		if a1 == "windup" then
 			AB2.Casting = true
@@ -3673,7 +3671,7 @@ do
 
 	local acc, accSlow = 0, 0
 	table.insert(AB2.Conns, RunService.Heartbeat:Connect(function(dt)
-		if AB2.Dead or not AB2.Enabled then return end
+		if AB2.Dead or not AB2.Enabled or not ROLE_KILLER then return end
 		local now = os.clock()
 		local cands = AB2_buildCandidates()
 		AB2.Cands = cands
@@ -3739,7 +3737,6 @@ do
 	-- ===== ROW UI (Flux Hub) =====
 	local AB2_Row = Add("Aim Butcher")
 	AB2_Row:Toggle(false, function(state)
-		if state and not LP_IsKiller() then AB2_Row:Toggle(false); return end
 		AB2.Enabled = state
 		if not state then
 			AB2.Snap = nil
@@ -4687,7 +4684,6 @@ do
 
 	local VEIL_Row = Add("Silent Aim Veil")
 	local VEIL_Toggle = VEIL_Row:Toggle(false, function(s)
-		if s and not LP_IsKiller() then VEIL_Toggle.Set(false, true); return end
 		if s then SAV_StartHB() else SAV_StopHB() end
 		State.Enabled = s
 		refreshFov()
@@ -4860,7 +4856,7 @@ do
 	end
 
 	local function step(dt)
-		if not CONFIG.ENABLED then
+		if not CONFIG.ENABLED or not ROLE_KILLER then
 			if session.active then resetSession() end
 			return
 		end
@@ -4996,7 +4992,6 @@ do
 	local ALH_Row = Add("Aim Lock Hidden")
 	-- role-gate dipasang di toggle di bawah
 	ALH_Row:Toggle(false, function(state)
-		if state and not LP_IsKiller() then ALH_Row:Toggle(false); return end
 		CONFIG.ENABLED = state
 		if state then
 			ALH_Bind()
@@ -5142,7 +5137,10 @@ RunTab("Visual", function(Add, Title, AddFeature)
 		o.shown = true
 	end
 	local function FK_Update(now)
-		if not FK.Enabled then FK_DestroyAll(); return end
+		if not FK.Enabled or not ROLE_KILLER then
+			if next(FK.FovObjs) ~= nil then FK_DestroyAll() end
+			return
+		end
 		local cam = workspace.CurrentCamera; if not cam then return end
 		if now - FK.RayFilterT >= 1 then
 			FK.RayFilterT = now
@@ -5175,7 +5173,6 @@ RunTab("Visual", function(Add, Title, AddFeature)
 	end
 	local FK_Row = Add("Fov Killer Outline")
 	local FK_Toggle = FK_Row:Toggle(false, function(state)
-		if state and not LP_IsKiller() then FK_Toggle.Set(false, true); return end
 		FK.Enabled = state
 		if state then
 			local fkFrame = 0
@@ -5428,7 +5425,7 @@ do
 			if hl then pcall(function() hl:Destroy() end) end
 			hl = Instance.new("Highlight")
 			hl.Name = "HookESP_Chams"
-			hl.FillTransparency = 0.65
+			hl.FillTransparency = 0.60
 			hl.OutlineTransparency = 1
 			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 			hl.Parent = HE_Folder()
@@ -5577,7 +5574,7 @@ local function KE_Refresh(p)
 	local hl = Instance.new("Highlight")
 	hl.Name = "KillerESP_Chams"
 	hl.FillColor = KE.Color
-	hl.FillTransparency = 0.65
+	hl.FillTransparency = 0.60
 	hl.OutlineTransparency = 1
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = char
@@ -5766,7 +5763,7 @@ local function GE_Apply(obj)
 	local hl = Instance.new("Highlight")
 	hl.Name = "GenESP_HL"
 	hl.Adornee = obj
-	hl.FillTransparency = 0.65
+	hl.FillTransparency = 0.60
 	hl.OutlineTransparency = 1
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = obj
@@ -5920,7 +5917,7 @@ local function SCPE_Apply(model)
 	hl.Name = "SCPESP_Chams"
 	hl.Adornee = model
 	hl.FillColor = SCPE.Color
-	hl.FillTransparency = 0.65
+	hl.FillTransparency = 0.60
 	hl.OutlineTransparency = 1
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = model
@@ -6004,7 +6001,7 @@ local function PMK_AddESP(obj)
 	local hl = Instance.new("Highlight")
 	hl.Name = "Pumpkin_ESP"
 	hl.FillColor = PMK.Color
-	hl.FillTransparency = 0.65
+	hl.FillTransparency = 0.60
 	hl.OutlineTransparency = 1
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = obj
@@ -6068,7 +6065,7 @@ local function TRP_AddESP(obj)
 	local hl = Instance.new("Highlight")
 	hl.Name = "Trap_ESP"
 	hl.FillColor = TRP.Color
-	hl.FillTransparency = 0.65
+	hl.FillTransparency = 0.60
 	hl.OutlineTransparency = 1
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = obj
@@ -6310,7 +6307,7 @@ end)
 	-- ============================================================
 	-- 8. PALLET ESP (fill solid ikut bentuk objek, abaikan nama berisi kata terlarang)
 	-- ============================================================
-	local PE = { Enabled = false, Objects = {}, Scanned = {}, Conns = {}, Color = Color3.fromRGB(190, 125, 65), ShowHL = true, FillTransparency = 0.83, OutlineTransparency = 1, Exclude = { "crate" } }
+	local PE = { Enabled = false, Objects = {}, Scanned = {}, Conns = {}, Color = Color3.fromRGB(190, 125, 65), ShowHL = true, FillTransparency = 0.60, OutlineTransparency = 1, Exclude = { "crate" } }
 	local function PE_Excluded(name)
 		local n = string.lower(name)
 		for _, w in ipairs(PE.Exclude) do
@@ -6595,16 +6592,16 @@ end)
 			return
 		end
 		WE.Scanned[win] = true
-		local hl = Instance.new("Highlight")
-		hl.Adornee = win
-		hl.FillColor = WE.Color
-		hl.FillTransparency = 0.5
-		hl.OutlineColor = WE.Color
-		hl.OutlineTransparency = 0
-		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		hl.Enabled = true
-		hl.Parent = workspace
-		WE.Objects[win] = { bottom = bottom, hl = hl }
+		local box = Instance.new("BoxHandleAdornment")
+		box.Name = "WinESP_Fill"
+		box.Adornee = bottom
+		box.Size = bottom.Size + Vector3.new(0.8, 0.8, 0.8)
+		box.Color3 = WE.Color
+		box.Transparency = 0.60
+		box.AlwaysOnTop = true
+		box.ZIndex = 5
+		box.Parent = bottom
+		WE.Objects[win] = { bottom = bottom, box = box }
 	end
 	local function WE_Scan()
 		if not WE.Enabled then return end
@@ -6629,7 +6626,7 @@ end)
 			WE.Conns = {}
 		end
 	end)
-	WE_Toggle.Color = WE_Row:Color(WE.Color, function(c) WE.Color = c; for _, d in pairs(WE.Objects) do if d.hl then d.hl.FillColor = c; d.hl.OutlineColor = c end end end)
+	WE_Toggle.Color = WE_Row:Color(WE.Color, function(c) WE.Color = c; for _, d in pairs(WE.Objects) do if d.box then d.box.Color3 = c end end end)
 
 -- ============================================================
 -- 11. SURVIVOR ESP
@@ -6685,7 +6682,7 @@ local function SE_RefreshHighlight(p)
 	local hl = Instance.new("Highlight")
 	hl.Name = "SurvivorESP_Chams"
 	hl.FillColor = SE.Color
-	hl.FillTransparency = 0.65
+	hl.FillTransparency = 0.60
 	hl.OutlineTransparency = 1
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = char
@@ -6815,51 +6812,50 @@ AR_Toggle.Extras = { AR_Drop, AR_Step }
 
 -- Camera DBD
 
-local CD = { Enabled = false, Level = 3, Bound = false, Smooth = nil, Char = nil, PrevRoot = nil }
+local CD = { Enabled = false, Level = 3, Bound = false, S1 = nil, S2 = nil, Char = nil }
 local CD_NAME = "FluxCameraDBD"
 local function CD_Speed()
-	return 1.8 * (1.4 ^ (CD.Level - 1))
+	return 3.2 * (1.4 ^ (CD.Level - 1))
 end
 local function CD_Unbind()
 	if CD.Bound then
 		pcall(function() RunService:UnbindFromRenderStep(CD_NAME) end)
 		CD.Bound = false
 	end
-	CD.Smooth = nil
-	CD.PrevRoot = nil
+	CD.S1 = nil
+	CD.S2 = nil
 end
 local function CD_Frame(dt)
 	local cam = workspace.CurrentCamera
 	local char = Players.LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not cam or not root then CD.Smooth = nil; CD.PrevRoot = nil; return end
-	local pos = root.Position
-	if CD.Char ~= char or not CD.Smooth or (CD.Smooth - pos).Magnitude > 20 then
+	if not cam or not char then CD.S1 = nil; CD.S2 = nil; return end
+	-- target = titik fokus kamera sendiri (sudah halus), bukan posisi fisika HRP -> tidak ada judder
+	local focus = cam.Focus.Position
+	if CD.Char ~= char or not CD.S1 or (CD.S2 - focus).Magnitude > 25 then
 		CD.Char = char
-		CD.Smooth = pos
-		CD.PrevRoot = pos
+		CD.S1 = focus
+		CD.S2 = focus
 		return
 	end
-	if (cam.Focus.Position - cam.CFrame.Position).Magnitude < 1.5 then
-		CD.Smooth = pos
-		CD.PrevRoot = pos
+	if (focus - cam.CFrame.Position).Magnitude < 1.5 then
+		CD.S1 = focus
+		CD.S2 = focus
 		return
 	end
-	local safedt = math.min(dt, 0.05)
-	local alpha = 1 - math.exp(-safedt * CD_Speed())
-	local sm = CD.Smooth:Lerp(pos, alpha)
-	local lag = sm - pos
-	if lag.Magnitude > 6 then
-		lag = lag.Unit * 6
-		sm = pos + lag
-	end
-	if lag.Magnitude < 0.001 then
-		CD.Smooth = pos
-		CD.PrevRoot = pos
+	local a = 1 - math.exp(-math.min(dt, 0.05) * CD_Speed())
+	CD.S1 = CD.S1 + (focus - CD.S1) * a
+	CD.S2 = CD.S2 + (CD.S1 - CD.S2) * a
+	local lag = CD.S2 - focus
+	local m = lag.Magnitude
+	if m < 0.01 then
+		CD.S1 = focus
+		CD.S2 = focus
 		return
 	end
-	CD.Smooth = sm
-	CD.PrevRoot = pos
+	if m > 6 then
+		lag = lag * (6 / m)
+		CD.S2 = focus + lag
+	end
 	cam.CFrame = cam.CFrame + lag
 	cam.Focus = cam.Focus + lag
 end
@@ -7107,15 +7103,16 @@ do
 			end
 		end
 
+		local FA_StampN = 0
+		local function FA_NewStamp()
+			FA_StampN = FA_StampN + 1
+			return FA_StampN
+		end
+
 		local function FA_IsKiller(char)
 			local t = FA_LP.Team
 			if t and string.find(string.lower(t.Name), "killer", 1, true) then return true end
-			if char then
-				local ok, res = pcall(function() return char:HasTag("Killer") end)
-				if ok and res then return true end
-				if char:FindFirstChild("Lookscriptkiller", true) then return true end
-			end
-			return false
+			return ROLE_KILLER
 		end
 
 		local function FA_StatusText()
@@ -7147,7 +7144,10 @@ do
 
 		local function FA_Sig(rig)
 			local parts = { rig or "R15", FA.Target and tostring(FA.Target.Id) or "0" }
-			if FA.Target and FA.Target.Self then parts[#parts + 1] = "S" .. tostring(FA.Target.Stamp or 0) end
+			if FA.Target then
+				if not FA.Target.Stamp then FA.Target.Stamp = FA_NewStamp() end
+				parts[#parts + 1] = "V" .. tostring(FA.Target.Stamp)
+			end
 			for _, it in ipairs(FA_SelectedItems()) do parts[#parts + 1] = tostring(it.Id) end
 			return table.concat(parts, "|")
 		end
@@ -7282,6 +7282,16 @@ do
 				if #list > 0 then pcall(function() desc:SetAccessories(list, true) end) end
 			end
 			return desc
+		end
+
+		-- lookup username -> langsung dibekukan jadi snapshot (yang dipakai = yang disave)
+		local function FA_LookupSnap(name)
+			local t, err = FA_Lookup(name)
+			if not t then return nil, err end
+			local okS, snap = pcall(FA_DescToData, t.Desc)
+			pcall(function() t.Desc:Destroy() end)
+			if not okS or type(snap) ~= "table" then return nil, "Avatar gagal dibaca" end
+			return { Id = t.Id, Name = t.Name, Desc = snap, Stamp = FA_NewStamp() }
 		end
 
 		----------------------------------------------------------------
@@ -7674,6 +7684,24 @@ do
 			if bk.HideOrig[part] == nil then bk.HideOrig[part] = part.Transparency end
 			FA.Hidden[part] = true
 			part.Transparency = 1
+			if not bk.HideConn[part] then
+				local cn = part:GetPropertyChangedSignal("Transparency"):Connect(function()
+					if not bk.Dead and FA.Hidden[part] and part.Transparency ~= 1 then part.Transparency = 1 end
+				end)
+				bk.HideConn[part] = cn
+				bk.Conns[#bk.Conns + 1] = cn
+			end
+		end
+
+		-- kunci warna kulit: kalau game / BodyColors ngubah, langsung dikembalikan (tanpa polling)
+		local function FA_WatchColor(bk, part)
+			if not part or not part:IsA("BasePart") or bk.WantColor[part] then return end
+			bk.WantColor[part] = part.Color
+			bk.Conns[#bk.Conns + 1] = part:GetPropertyChangedSignal("Color"):Connect(function()
+				if bk.Dead then return end
+				local w = bk.WantColor[part]
+				if w and part.Color ~= w then part.Color = w end
+			end)
 		end
 
 		local function FA_HideHead(bk, char)
@@ -7782,6 +7810,8 @@ do
 			FA.Backups[char] = nil
 			pcall(function() char:SetAttribute("FA_Sig", nil) end)
 			if not bk then return end
+			bk.Dead = true
+			for _, cn in ipairs(bk.Conns or {}) do pcall(function() cn:Disconnect() end) end
 			if bk.Conn then pcall(function() bk.Conn:Disconnect() end) end
 			local hum = char:FindFirstChildOfClass("Humanoid")
 			for i = #bk.Added, 1, -1 do
@@ -7916,6 +7946,7 @@ do
 			local bk = {
 				Props = {}, Removed = {}, Added = {}, Swapped = {}, Want = {}, HideOrig = {},
 				Colors = {}, Meshes = {}, Faces = {}, Atts = {}, Joints = {},
+				WantColor = {}, Conns = {}, HideConn = {}, Dead = false,
 				Sig = tpl.Sig, Time = os.clock(), Acc = 0, Body = 0, Over = 0, Full = tpl.Full,
 			}
 			FA.Backups[char] = bk
@@ -7993,6 +8024,21 @@ do
 				end
 			end
 
+			if tpl.Full then
+				local names = {}
+				if rig == "R15" then
+					for _, list in pairs(FA_R15) do
+						for _, n in ipairs(list) do names[#names + 1] = n end
+					end
+				else
+					for _, n in ipairs(FA_R6_NAMES) do names[#names + 1] = n end
+				end
+				for _, n in ipairs(names) do
+					local bp = char:FindFirstChild(n)
+					if bp and bp:IsA("BasePart") and bk.HideOrig[bp] == nil then FA_WatchColor(bk, bp) end
+				end
+			end
+
 			for _, c in ipairs(model:GetChildren()) do
 				if c:IsA("Accessory") then
 					local ok, cl = pcall(function() return c:Clone() end)
@@ -8045,6 +8091,9 @@ do
 			for part, want in pairs(bk.Want) do
 				if not part.Parent or not char:IsAncestorOf(part) then return false end
 				if part:IsA("MeshPart") and FA_IdOf(part.MeshId) ~= want then return false end
+			end
+			for part, want in pairs(bk.WantColor) do
+				if part.Parent and part.Color ~= want then return false end
 			end
 			return true
 		end
@@ -8488,7 +8537,7 @@ do
 			local mine = FA_SearchToken
 			FA_Notify("Fake Avatar", "Mencari @" .. name)
 			task.spawn(function()
-				local target, err = FA_Lookup(name)
+				local target, err = FA_LookupSnap(name)
 				if mine ~= FA_SearchToken then return end
 				if not target then
 					FA_Notify("Fake Avatar", err or "Gagal mencari")
@@ -8587,13 +8636,14 @@ do
 					FA_Notify("Save Slot", "Data slot rusak")
 					return
 				end
+				if type(s.Desc) == "table" then pcall(function() descObj:Destroy() end) end
 				-- Lock: simpan snapshot sebagai data table di Target.Desc bukan live desc
 				local snapData = s.Desc
 				if typeof(snapData) == "Instance" then
 					local ok2, sd = pcall(FA_DescToData, snapData)
 					if ok2 then snapData = sd end
 				end
-				FA.Target = { Id = s.TargetId, Name = s.TargetName or "target", Desc = snapData, Self = s.Self == true, Stamp = os.clock() }
+				FA.Target = { Id = s.TargetId, Name = s.TargetName or "target", Desc = snapData, Self = s.Self == true, Stamp = FA_NewStamp() }
 				FA.Input.Text = s.Self and "" or FA.Target.Name
 			else
 				FA.Target = nil
@@ -8867,21 +8917,24 @@ do
 		end
 		function targetApi.Set(v)
 			if type(v) ~= "string" then return end
-			targetLoadToken = targetLoadToken + 1
-			local mine = targetLoadToken
-			local clean = FA_Clean(v)
-			if v == "" or not clean then
-				FA.Target = nil
-				FA.Input.Text = ""
-				FA_RefreshInfo()
-				FA_RefreshPreview()
-				FA_Schedule(0.4)
-				return
-			end
 			task.spawn(function()
+				task.wait(0.35)
+				-- save ini punya snapshot -> pakai itu, JANGAN ambil avatar terbaru target
+				if FA.SnapAt and os.clock() - FA.SnapAt < 6 then return end
+				targetLoadToken = targetLoadToken + 1
+				local mine = targetLoadToken
+				local clean = FA_Clean(v)
+				if v == "" or not clean then
+					FA.Target = nil
+					FA.Input.Text = ""
+					FA_RefreshInfo()
+					FA_RefreshPreview()
+					FA_Schedule(0.4)
+					return
+				end
 				local target = nil
 				for _ = 1, 3 do
-					target = FA_Lookup(clean)
+					target = FA_LookupSnap(clean)
 					if target or mine ~= targetLoadToken then break end
 					task.wait(1)
 				end
@@ -8897,13 +8950,38 @@ do
 		end
 		FeatureRegistry["Fake Avatar Target"] = targetApi
 
+		-- snapshot avatar saat disave (inilah yang dipulihkan, bukan avatar terbaru target)
+		local snapApi = {}
+		function snapApi.Get()
+			local t = FA.Target
+			if not t or not t.Desc then return nil end
+			local data = t.Desc
+			if typeof(data) == "Instance" then
+				local ok, d = pcall(FA_DescToData, data)
+				if not ok then return nil end
+				data = d
+			end
+			if type(data) ~= "table" then return nil end
+			return { Id = t.Id, Name = t.Name, Self = t.Self == true, Data = data }
+		end
+		function snapApi.Set(v)
+			if type(v) ~= "table" or type(v.Data) ~= "table" then return end
+			targetLoadToken = targetLoadToken + 1
+			Pv.Pending = nil
+			FA.SnapAt = os.clock()
+			FA.Target = { Id = tonumber(v.Id) or 0, Name = tostring(v.Name or "target"), Desc = v.Data, Self = v.Self == true, Stamp = FA_NewStamp() }
+			FA.Input.Text = FA.Target.Self and "" or FA.Target.Name
+			FA_RefreshInfo()
+			FA_RefreshPreview()
+			FA_Schedule(0.3)
+		end
+		FeatureRegistry["Fake Avatar Snapshot"] = snapApi
+
 		----------------------------------------------------------------
 		-- RESPAWN, TEAM, HEARTBEAT, WATCHDOG, CLEANUP
 		----------------------------------------------------------------
-		track(FA_RS.Heartbeat:Connect(function()
-			for part in pairs(FA.Hidden) do
-				if part.Parent and part.Transparency ~= 1 then part.Transparency = 1 end
-			end
+		track(FA_LP.CharacterAppearanceLoaded:Connect(function()
+			if FA.Enabled and gui.Parent then FA_Schedule(0.15) end
 		end))
 
 		track(FA_LP.CharacterAdded:Connect(function(char)
@@ -8925,7 +9003,7 @@ do
 
 		task.spawn(function()
 			while gui.Parent do
-				task.wait(1.5)
+				task.wait(3)
 				if FA.Enabled or next(FA.Backups) ~= nil then task.spawn(FA_Run) end
 				if stWin.Visible then FA_RefreshInfo() end
 			end
