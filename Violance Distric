@@ -3149,13 +3149,18 @@ do
 		end
 	end)
 
-	local IC_Row = Add("Instant Charge [ TOF ]")
-	IC_Row:Toggle(false, function(state)
+	TOF_Row:Check("Instant Charge", false, function(state)
 		IC.Enabled = state
 		local ok = IC_Apply(state)
 		if state and not ok then
 			showNotif("Instant Charge", "Module TOF tidak ditemukan (arg step tetap dipaksa)", ICONS.Logo)
 		end
+	end)
+	pcall(function()
+		gui.Destroying:Connect(function()
+			IC.Enabled = false
+			IC_Apply(false)
+		end)
 	end)
 
 	if not hookOk then
@@ -3727,13 +3732,39 @@ do
 		return out
 	end
 
-	RegisterHookHandler("__AB2__", function(args, self)
-		if not AB2.Bypass and typeof(self) == "Instance" and self.Name == AB2_CFG.RemoteName then
-			local ok, newArgs = pcall(AB2_onFire, self, args)
-			if ok and newArgs then return newArgs end
+	-- FIX: handler harus didaftarkan ke INSTANCE remote (HookRegistry.Handlers[self]), bukan key string.
+	local AB2_Bound = nil
+	local function AB2_Handler(args, self)
+		if AB2.Dead or AB2.Bypass then return nil end
+		local ok, newArgs = pcall(AB2_onFire, self, args)
+		if ok and newArgs then return newArgs end
+		return nil
+	end
+	local function AB2_Unbind()
+		local r = AB2_Bound
+		AB2_Bound = nil
+		if r and HookRegistry.Handlers[r] == AB2_Handler then UnregisterHookHandler(r) end
+	end
+	local function AB2_Rebind()
+		if AB2_Bound and AB2_Bound.Parent then return end
+		local r = nil
+		pcall(function() r = ReplicatedStorage:FindFirstChild(AB2_CFG.RemoteName, true) end)
+		if r == AB2_Bound then return end
+		AB2_Unbind()
+		if r then
+			AB2_Bound = r
+			RegisterHookHandler(r, AB2_Handler)
 		end
-	end)
+	end
 	AB2.HookOk = EnsureNamecallHook()
+	AB2_Rebind()
+	task.spawn(function()
+		while not AB2.Dead do
+			task.wait(0.5)
+			pcall(AB2_Rebind)
+		end
+		AB2_Unbind()
+	end)
 
 	local acc, accSlow = 0, 0
 	table.insert(AB2.Conns, RunService.Heartbeat:Connect(function(dt)
@@ -5068,33 +5099,474 @@ do
 	end)
 end
 
-
 	-- ============================================================
-	-- 5. ANTI BLIND (logic asli)
+	-- 5. ANTI BLIND (event-based, ringan)
 	-- ============================================================
-	local AB = { Enabled = false, Thread = nil }
-	local function AB_Loop()
-		AB.Thread = task.spawn(function()
-			while AB.Enabled do
-				local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
-				if pg then
-					for _, d in ipairs(pg:GetDescendants()) do
-						if d:IsA("GuiObject") and d.Name == "Blind" then pcall(function() d:Destroy() end) end
-					end
-				end
-				task.wait(0.5)
-			end
-		end)
+	local AB = { Enabled = false, Thread = nil, Conns = {} }
+	local function AB_Kill(d)
+		if d.Name == "Blind" and d:IsA("GuiObject") then pcall(function() d:Destroy() end) end
 	end
-		local AB_Row = Add("Anti Blind")
+	local function AB_Sweep()
+		local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
+		if not pg then return end
+		for _, d in ipairs(pg:GetDescendants()) do AB_Kill(d) end
+	end
+	local function AB_Stop()
+		for _, c in ipairs(AB.Conns) do pcall(function() c:Disconnect() end) end
+		AB.Conns = {}
+		if AB.Thread then pcall(function() task.cancel(AB.Thread) end); AB.Thread = nil end
+	end
+	local AB_Row = Add("Anti Blind")
 	AB_Row:Toggle(false, function(state)
 		AB.Enabled = state
-		if state then AB_Loop()
-		else if AB.Thread then pcall(function() task.cancel(AB.Thread) end); AB.Thread = nil end end
+		AB_Stop()
+		if not state then return end
+		local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
+		if pg then table.insert(AB.Conns, pg.DescendantAdded:Connect(AB_Kill)) end
+		AB_Sweep()
+		AB.Thread = task.spawn(function()
+			while AB.Enabled do task.wait(5); pcall(AB_Sweep) end
+		end)
 	end)
-end)
 
 RunTab("Visual", function(Add, Title, AddFeature)
+
+	-- ============================================================
+	-- 12. VEIL SPEAR LINE (realtime prediksi arah tombak Veil, tidak peduli role)
+	-- ============================================================
+	do
+		local Players = game:GetService("Players")
+		local RunService = game:GetService("RunService")
+		local ReplicatedStorage = game:GetService("ReplicatedStorage")
+		local Workspace = game:GetService("Workspace")
+		local LP = Players.LocalPlayer
+
+		local VL_STEP = 0.05
+		local VL_MAX_TIME = 2.2
+		local VL_MAX_SEG = 50
+		local VL_RATE = 0.08
+		local VL_THICK = 0.18
+		local VL_ALPHA = 0.25
+		local VL_LINGER = 0.5
+		local VL_CONE = math.rad(28)
+		local VL_MAX_DIST = 220
+
+		local VL_MELEE_IDS = { ["84926129581106"] = true, ["81963230963908"] = true }
+		local VL_CHARGE_WORDS = { "throw", "aim", "charge", "spear", "hold" }
+		local VL_ATTR_WORDS = { "aim", "charg", "throw" }
+		local VL_SKIP_WORDS = { "lunge", "attack", "hit", "stun", "vault", "pallet", "hook", "pick", "grab", "carry", "drop", "heal", "fall", "death", "emote", "idle", "walk", "run", "jump", "climb", "crouch", "sprint", "swing", "slash", "stab", "mori", "kill", "break", "open", "repair", "scream", "taunt" }
+
+		local VL = {
+			Enabled = false,
+			Color = Color3.fromRGB(255, 60, 60),
+			Folder = nil,
+			Pool = nil,
+			Ball = nil,
+			Conn = nil,
+			Acc = 0,
+			Math = nil,
+			MathTry = -10,
+			KCache = setmetatable({}, { __mode = "k" }),
+			VCache = setmetatable({}, { __mode = "k" }),
+			VeilSeen = setmetatable({}, { __mode = "k" }),
+			PrevDir = nil,
+			PrevChar = nil,
+			LastShown = 0,
+			Visible = false,
+		}
+
+		local function VL_HasWord(s, words)
+			for _, w in ipairs(words) do
+				if string.find(s, w, 1, true) then return true end
+			end
+			return false
+		end
+
+		local function VL_LoadMath()
+			if VL.Math then return end
+			local now = os.clock()
+			if now - VL.MathTry < 5 then return end
+			VL.MathTry = now
+			local ok, mod = pcall(function()
+				return require(ReplicatedStorage.Modules.Killers.Veil.SpearMath)
+			end)
+			if ok and type(mod) == "table" then VL.Math = mod end
+		end
+
+		local function VL_Speed()
+			local m = VL.Math
+			if m and type(m.Speed) == "number" then return m.Speed end
+			return 165
+		end
+
+		local function VL_Gravity()
+			local m = VL.Math
+			if m and typeof(m.Gravity) == "Vector3" then return math.abs(m.Gravity.Y) end
+			return 98.1
+		end
+
+		local function VL_IsKiller(pl, ch)
+			local c = VL.KCache[ch]
+			local now = os.clock()
+			if c and now - c.t < 2 then return c.v end
+			local v = false
+			if pl.Team and string.find(string.lower(pl.Team.Name), "killer", 1, true) then
+				v = true
+			elseif ch:FindFirstChild("Lookscriptkiller", true) then
+				v = true
+			else
+				local ok, tag = pcall(function() return ch:HasTag("Killer") end)
+				if ok and tag then v = true end
+			end
+			VL.KCache[ch] = { t = now, v = v }
+			return v
+		end
+
+		local function VL_IsVeil(ch, pl)
+			if VL.VeilSeen[ch] then return true end
+			local c = VL.VCache[ch]
+			local now = os.clock()
+			if c and now - c.t < 1.5 then return c.v end
+			local v = false
+			if string.find(string.lower(ch.Name), "veil", 1, true) then v = true end
+			if not v then
+				for _, val in pairs(ch:GetAttributes()) do
+					if type(val) == "string" and string.find(string.lower(val), "veil", 1, true) then
+						v = true
+						break
+					end
+				end
+			end
+			if not v then
+				for _, val in pairs(pl:GetAttributes()) do
+					if type(val) == "string" and string.find(string.lower(val), "veil", 1, true) then
+						v = true
+						break
+					end
+				end
+			end
+			if not v then
+				for _, d in ipairs(ch:GetDescendants()) do
+					if string.find(string.lower(d.Name), "spear", 1, true) then
+						v = true
+						break
+					end
+				end
+			end
+			if not v then
+				local bp = pl:FindFirstChild("Backpack")
+				if bp then
+					for _, d in ipairs(bp:GetChildren()) do
+						if string.find(string.lower(d.Name), "spear", 1, true) then
+							v = true
+							break
+						end
+					end
+				end
+			end
+			VL.VCache[ch] = { t = now, v = v }
+			return v
+		end
+
+		-- Baca animasi + attribute killer: (petunjuk Veil, tanda nahan kuat, tanda nahan lemah)
+		local function VL_Scan(ch)
+			local veilHint, strong, weak = false, false, false
+			local hum = ch:FindFirstChildOfClass("Humanoid")
+			local animator = hum and hum:FindFirstChildOfClass("Animator")
+			if animator then
+				for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
+					local a = t.Animation
+					local id = a and string.match(tostring(a.AnimationId), "%d+") or ""
+					local nm = string.lower(a and a.Name or "")
+					if VL_MELEE_IDS[id] then
+						veilHint = true
+					else
+						if string.find(nm, "veil", 1, true) or string.find(nm, "spear", 1, true) then veilHint = true end
+						local isLunge = string.find(nm, "lunge", 1, true) or string.find(nm, "frenz", 1, true)
+						if not isLunge then
+							if VL_HasWord(nm, VL_CHARGE_WORDS) then
+								strong = true
+							else
+								local pv = t.Priority.Value
+								if pv >= 2 and pv <= 5 and (t.Looped or t.Speed < 0.05) and not VL_HasWord(nm, VL_SKIP_WORDS) then
+									weak = true
+								end
+							end
+						end
+					end
+				end
+			end
+			for k, v in pairs(ch:GetAttributes()) do
+				if v == true or (type(v) == "number" and v > 0) then
+					if VL_HasWord(string.lower(tostring(k)), VL_ATTR_WORDS) then strong = true end
+				end
+			end
+			return veilHint, strong, weak
+		end
+
+		local function VL_Analyze(ch, pl)
+			local hint, strong, weak = VL_Scan(ch)
+			if hint then VL.VeilSeen[ch] = true end
+			local veil = hint or VL_IsVeil(ch, pl)
+			if not veil then return false, false end
+			return true, (strong or weak)
+		end
+
+		-- Cari survivor yang paling sejajar dengan arah hadap killer, lalu hitung titik bidik + lead
+		local function VL_FindTarget(killerCh, origin, flat, speed)
+			local bestRoot, bestAng = nil, VL_CONE
+			for _, pl in ipairs(Players:GetPlayers()) do
+				local tc = pl.Character
+				if tc and tc ~= killerCh then
+					local root = tc:FindFirstChild("HumanoidRootPart")
+					local hum = tc:FindFirstChildOfClass("Humanoid")
+					if root and hum and hum.Health > 0 and not VL_IsKiller(pl, tc) then
+						local d = root.Position - origin
+						local fd = Vector3.new(d.X, 0, d.Z)
+						local m = fd.Magnitude
+						if m > 3 and m < VL_MAX_DIST then
+							local ang = math.acos(math.clamp(flat:Dot(fd.Unit), -1, 1))
+							if ang < bestAng then
+								bestAng = ang
+								bestRoot = root
+							end
+						end
+					end
+				end
+			end
+			if not bestRoot then return nil end
+			local av = bestRoot.AssemblyLinearVelocity
+			local vel = Vector3.new(av.X, 0, av.Z)
+			if vel.Magnitude > 40 then vel = vel.Unit * 40 end
+			local p = bestRoot.Position
+			local t = (p - origin).Magnitude / speed
+			for _ = 1, 3 do
+				local lead = p + vel * t
+				t = (lead - origin).Magnitude / speed
+			end
+			return p + vel * t
+		end
+
+		-- Sudut lempar parabola (solusi sudut rendah), sama dengan solver Silent Aim Veil
+		local function VL_Solve(origin, target, speed, g)
+			local d = target - origin
+			local hd = Vector3.new(d.X, 0, d.Z)
+			local x = hd.Magnitude
+			local y = d.Y
+			if x < 0.01 then return Vector3.new(0, y >= 0 and 1 or -1, 0) end
+			if g <= 0 then return d.Unit end
+			local v2 = speed * speed
+			local disc = v2 * v2 - g * (g * x * x + 2 * y * v2)
+			local tanT
+			if disc >= 0 then
+				tanT = (v2 - math.sqrt(disc)) / (g * x)
+			else
+				tanT = v2 / (g * x)
+			end
+			local theta = math.atan(tanT)
+			return (hd / x) * math.cos(theta) + Vector3.new(0, math.sin(theta), 0)
+		end
+
+		-- Simulasi lintasan: raycast tiap 2 sub-langkah supaya ringan
+		local function VL_Path(origin, dir, speed, g, killerCh)
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.RespectCanCollide = true
+			params.FilterDescendantsInstances = { VL.Folder, killerCh }
+			local pts = { origin }
+			local pos = origin
+			local vel = dir * speed
+			local grav = Vector3.new(0, -g, 0)
+			local t = 0
+			while t < VL_MAX_TIME do
+				local v1 = vel + grav * VL_STEP
+				local p1 = pos + vel * VL_STEP
+				local p2 = p1 + v1 * VL_STEP
+				local v2 = v1 + grav * VL_STEP
+				local hit = Workspace:Raycast(pos, p2 - pos, params)
+				if hit then
+					if (p1 - pos).Magnitude < (hit.Position - pos).Magnitude then table.insert(pts, p1) end
+					table.insert(pts, hit.Position)
+					return pts
+				end
+				table.insert(pts, p1)
+				table.insert(pts, p2)
+				pos, vel, t = p2, v2, t + VL_STEP * 2
+			end
+			return pts
+		end
+
+		local function VL_NewPart(size, shape)
+			local p = Instance.new("Part")
+			p.Anchored = true
+			p.CanCollide = false
+			p.CanQuery = false
+			p.CanTouch = false
+			p.CastShadow = false
+			p.Material = Enum.Material.Neon
+			p.Color = VL.Color
+			p.Transparency = 1
+			p.Size = size
+			if shape then p.Shape = shape end
+			p.Parent = VL.Folder
+			return p
+		end
+
+		local function VL_HideAll()
+			VL.Visible = false
+			if VL.Pool then
+				for _, p in ipairs(VL.Pool) do p.Transparency = 1 end
+			end
+			if VL.Ball then VL.Ball.Transparency = 1 end
+		end
+
+		local function VL_Render(pts)
+			if not VL.Pool then return end
+			local n = #pts - 1
+			for i = 1, VL_MAX_SEG do
+				local p = VL.Pool[i]
+				if i <= n then
+					local a, b = pts[i], pts[i + 1]
+					local len = (b - a).Magnitude
+					if len > 0.01 then
+						p.Size = Vector3.new(VL_THICK, VL_THICK, len)
+						p.CFrame = CFrame.lookAt(a, b) * CFrame.new(0, 0, -len / 2)
+						p.Transparency = VL_ALPHA
+					else
+						p.Transparency = 1
+					end
+				else
+					p.Transparency = 1
+				end
+			end
+			if VL.Ball then
+				VL.Ball.CFrame = CFrame.new(pts[#pts])
+				VL.Ball.Transparency = VL_ALPHA
+			end
+			VL.Visible = true
+		end
+
+		local function VL_Predict(ch, hrp)
+			if VL.PrevChar ~= ch then
+				VL.PrevChar = ch
+				VL.PrevDir = nil
+			end
+			local aimVec = hrp.CFrame.LookVector
+			local headTilt = false
+			local head = ch:FindFirstChild("Head")
+			if head and head:IsA("BasePart") then
+				local hl = head.CFrame.LookVector
+				local hf = Vector3.new(hl.X, 0, hl.Z)
+				local rf = Vector3.new(aimVec.X, 0, aimVec.Z)
+				if hf.Magnitude > 0.1 and rf.Magnitude > 0.1 and hf.Unit:Dot(rf.Unit) > 0.5 then
+					aimVec = hl
+					headTilt = math.abs(hl.Y) >= 0.08
+				end
+			end
+			local flat = Vector3.new(aimVec.X, 0, aimVec.Z)
+			if flat.Magnitude < 0.01 then return end
+			flat = flat.Unit
+			local origin = hrp.Position + Vector3.new(0, 1.5, 0) + flat
+			local speed = VL_Speed()
+			local g = VL_Gravity()
+			local dir
+			if headTilt then
+				dir = aimVec.Unit
+			else
+				local target = VL_FindTarget(ch, origin, flat, speed)
+				if target then
+					dir = VL_Solve(origin, target, speed, g)
+				else
+					dir = flat
+				end
+			end
+			if VL.PrevDir then dir = VL.PrevDir:Lerp(dir, 0.6) end
+			if dir.Magnitude < 0.001 then return end
+			dir = dir.Unit
+			VL.PrevDir = dir
+			VL_Render(VL_Path(origin, dir, speed, g, ch))
+		end
+
+		local function VL_Update()
+			VL_LoadMath()
+			local foundCh, foundRoot = nil, nil
+			for _, pl in ipairs(Players:GetPlayers()) do
+				if pl ~= LP then
+					local ch = pl.Character
+					local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+					if hrp and VL_IsKiller(pl, ch) then
+						local veil, charging = VL_Analyze(ch, pl)
+						if veil and charging then
+							foundCh, foundRoot = ch, hrp
+							break
+						end
+					end
+				end
+			end
+			if foundCh then
+				VL.LastShown = os.clock()
+				VL_Predict(foundCh, foundRoot)
+			else
+				VL.PrevDir = nil
+				if VL.Visible and os.clock() - VL.LastShown > VL_LINGER then VL_HideAll() end
+			end
+		end
+
+		local function VL_Stop()
+			if VL.Conn then
+				VL.Conn:Disconnect()
+				VL.Conn = nil
+			end
+			if VL.Folder then
+				pcall(function() VL.Folder:Destroy() end)
+				VL.Folder = nil
+			end
+			VL.Pool = nil
+			VL.Ball = nil
+			VL.Visible = false
+			VL.PrevDir = nil
+			VL.PrevChar = nil
+		end
+
+		local function VL_Start()
+			if VL.Folder then return end
+			local folder = Instance.new("Folder")
+			folder.Name = "FluxVeilLines"
+			folder.Parent = Workspace
+			VL.Folder = folder
+			VL.Pool = {}
+			for i = 1, VL_MAX_SEG do
+				VL.Pool[i] = VL_NewPart(Vector3.new(VL_THICK, VL_THICK, 1), nil)
+			end
+			VL.Ball = VL_NewPart(Vector3.new(1.2, 1.2, 1.2), Enum.PartType.Ball)
+			VL.Acc = 0
+			VL.Conn = RunService.Heartbeat:Connect(function(dt)
+				VL.Acc = VL.Acc + dt
+				if VL.Acc < VL_RATE then return end
+				VL.Acc = 0
+				pcall(VL_Update)
+			end)
+		end
+
+		local VL_Row = Add("Veil Spear Line")
+		local VL_Toggle = VL_Row:Toggle(false, function(state)
+			VL.Enabled = state
+			if state then VL_Start() else VL_Stop() end
+		end)
+		VL_Toggle.Color = VL_Row:Color(VL.Color, function(c)
+			VL.Color = c
+			if VL.Pool then
+				for _, p in ipairs(VL.Pool) do p.Color = c end
+			end
+			if VL.Ball then VL.Ball.Color = c end
+		end)
+		pcall(function()
+			gui.Destroying:Connect(function()
+				VL.Enabled = false
+				VL_Stop()
+			end)
+		end)
+	end
 
 	-- ============================================================
 	-- 1. FOV KILLER OUTLINE
@@ -6479,31 +6951,60 @@ local PK_RED_HEX = PK_Hex(PK_CFG.Red)
 local function PK_Red(s)
 	return "<stroke color=\"#FFFFFF\" transparency=\"0.5\"><font color=\"" .. PK_RED_HEX .. "\">" .. PK_Esc(s) .. "</font></stroke>"
 end
+local function PK_IsKillerPlayer(pl)
+	if pl == Players.LocalPlayer then return false end
+	if pl.Team and string.find(string.lower(pl.Team.Name), "killer", 1, true) then return true end
+	local char = pl.Character
+	if char then
+		local okTag, tag = pcall(function() return char:HasTag("Killer") end)
+		if okTag and tag then return true end
+		if char:FindFirstChild("Lookscriptkiller", true) then return true end
+	end
+	return false
+end
 local function PK_KillerPlayer()
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= Players.LocalPlayer and p.Team and p.Team.Name == "Killer" then return p end
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if PK_IsKillerPlayer(pl) then return pl end
 	end
 	return nil
 end
-local PK_Cache = { char = nil, result = {} }
-local function PK_ReadPerks(char)
-	if not char then return {} end
-	if PK_Cache.char == char then return PK_Cache.result end
+-- FIX: cache lama menyimpan hasil KOSONG selamanya kalau perk belum ter-load saat pertama dibaca.
+-- Sekarang: hasil kosong tidak di-cache, hasil berisi di-refresh tiap 6 detik. Sumber dibaca dari
+-- karakter, Backpack, child player, dan attribute (nama format "NamaPerk 3").
+local PK_Cache = { key = nil, result = {}, t = 0 }
+local function PK_Collect(inst, result, seen)
+	local n, lv = string.match(tostring(inst.Name), "^(.+)%s+(%d+)$")
+	if n then
+		n = string.gsub(n, "^%s+", "")
+		n = string.gsub(n, "%s+$", "")
+		if n ~= "" and not seen[n] then
+			seen[n] = true
+			table.insert(result, { Name = n, Level = lv })
+		end
+	end
+end
+local function PK_ReadPerks(pl)
+	if not pl then return {} end
+	local char = pl.Character
+	local now = os.clock()
+	if PK_Cache.key == char and #PK_Cache.result > 0 and now - PK_Cache.t < 6 then
+		return PK_Cache.result
+	end
 	local result, seen = {}, {}
-	for _, c in ipairs(char:GetDescendants()) do
-		local n, lv = string.match(tostring(c.Name), "^(.+)%s+(%d+)$")
-		if n then
-			n = string.gsub(n, "^%s+", "")
-			n = string.gsub(n, "%s+$", "")
-			if n ~= "" and not seen[n] then
-				seen[n] = true
-				table.insert(result, { Name = n, Level = lv })
+	local roots = { char, pl:FindFirstChild("Backpack"), pl }
+	for _, root in ipairs(roots) do
+		if root then
+			for _, c in ipairs(root:GetDescendants()) do PK_Collect(c, result, seen) end
+			local okA, attrs = pcall(function() return root:GetAttributes() end)
+			if okA and type(attrs) == "table" then
+				for name in pairs(attrs) do PK_Collect({ Name = name }, result, seen) end
 			end
 		end
 	end
 	table.sort(result, function(a, b) return a.Name < b.Name end)
-	PK_Cache.char = char
+	PK_Cache.key = char
 	PK_Cache.result = result
+	PK_Cache.t = now
 	return result
 end
 local function PK_SetText(label, txt)
@@ -6587,7 +7088,7 @@ local function PK_Update()
 	PK_SetText(PK.Lines[1], "Perks Info")
 	local killer = PK_KillerPlayer()
 	local perks = {}
-	if killer and killer.Character then perks = PK_ReadPerks(killer.Character) end
+	if killer then perks = PK_ReadPerks(killer) end
 	local shown = math.min(#perks, PK_CFG.MaxPerks)
 	for i = 1, PK_CFG.MaxPerks do
 		local lbl = PK.Lines[i + 1]
@@ -6848,6 +7349,7 @@ local function AR_Bind()
 	if AR.Scale == 1 then return end
 	local ok = pcall(function()
 		RunService:BindToRenderStep(AR_NAME, Enum.RenderPriority.Camera.Value + 10, function()
+			if ROLE_KILLER then return end -- otomatis tidak aktif saat Killer
 			local cam = workspace.CurrentCamera
 			if cam then
 				cam.CFrame = cam.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, AR.Scale, 0, 0, 0, 1)
@@ -6892,6 +7394,7 @@ local function CD_Unbind()
 	CD.S2 = nil
 end
 local function CD_Frame(dt)
+	if ROLE_KILLER then CD.S1 = nil; CD.S2 = nil; return end -- otomatis tidak aktif saat Killer
 	local cam = workspace.CurrentCamera
 	local char = Players.LocalPlayer.Character
 	if not cam or not char then CD.S1 = nil; CD.S2 = nil; return end
