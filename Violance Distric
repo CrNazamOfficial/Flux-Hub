@@ -2910,11 +2910,15 @@ do
 
 	-- ===== INSTANT CHARGE =====
 	-- Data game (TwistoffateTuning): step1 jam 0.4/empty 0.8 (60% / 20%), step2 jam 0.2/empty 0.65 (80% / 35%),
-	-- step3 jam 0 / empty 0.5 (100% / 50%). Step dipilih dari lama hold -> kita paksa selalu step terakhir.
-	-- 1) Tuning.STEPS[i].at diperkecil -> client langsung hitung step 3 (crosshair + cek jam ikut cepat)
-	-- 2) args[3] di Fire dipaksa step terakhir -> server menerima step 3
+	-- step3 jam 0 / empty 0.5 (100% / 50%). stepFor() = step terakhir yang at-nya <= lama hold.
+	-- Penyebab status "meletup/kosong" padahal peluru keluar: tembakan tertunda lepas 0.03 dtk lebih awal,
+	-- jadi lama hold di client < at step 1 -> client hitung step 1 (jam 0.4) walau server sudah dikirim step 3.
+	-- Solusi: semua STEPS[i].at = 0 -> client selalu step terakhir (crosshair, cek jam, waktu minimum hold),
+	-- dan args[3] di Fire tetap dipaksa step terakhir -> server dan client sama-sama step 3.
 	local IC = { Enabled = false, Backup = nil, Steps = 3 }
-	local IC_MIN = 0.05
+	local IC_MIN = 0
+	local IC_DEFAULT_AT = { 0.75, 1.8, 3 }
+	local IC_DEFAULT_RANKED = { [2] = 1.3, [3] = 2 }
 	local function IC_Tuning()
 		local ok, mod = pcall(function()
 			return require(ReplicatedStorage.Modules.Items.TwistOfFate.TwistoffateTuning)
@@ -2930,7 +2934,12 @@ do
 			if not IC.Backup then
 				IC.Backup = {}
 				for i, s in ipairs(mod.STEPS) do
-					IC.Backup[i] = { casual = s.casual, ranked = s.ranked, at = s.at }
+					local casual, ranked = s.casual, s.ranked
+					if type(casual) ~= "number" or casual <= 0.01 then
+						casual = IC_DEFAULT_AT[i] or 0.75
+						ranked = IC_DEFAULT_RANKED[i]
+					end
+					IC.Backup[i] = { casual = casual, ranked = ranked }
 				end
 			end
 			for _, s in ipairs(mod.STEPS) do
@@ -2945,7 +2954,7 @@ do
 				if b then
 					s.casual = b.casual
 					s.ranked = b.ranked
-					s.at = (ranked and b.ranked) or b.casual or b.at
+					s.at = (ranked and b.ranked) or b.casual
 				end
 			end
 			IC.Backup = nil
@@ -2995,10 +3004,13 @@ do
 	TOF_Bind(SHARED.remote)
 
 	task.spawn(function()
+		local beat = 0
 		while SHARED.gen == MY_GEN do
 			local f = ResolveFire()
 			if f ~= SHARED.remote then SHARED.remote = f end
 			TOF_Bind(f)
+			beat = beat + 1
+			if IC.Enabled and beat % 4 == 0 then pcall(IC_Apply, true) end
 			task.wait(0.25)
 		end
 		TOF_Unbind()
@@ -5103,7 +5115,7 @@ RunTab("Visual", function(Add, Title, AddFeature)
 
 
 	-- ============================================================
-	-- 12. VEIL SPEAR LINE (realtime prediksi arah tombak Veil, tidak peduli role)
+	-- 12. VEIL SPEAR LINE (realtime prediksi arah tombak Veil, tidak peduli role) - versi smooth
 	-- ============================================================
 	do
 		local Players = game:GetService("Players")
@@ -5112,13 +5124,15 @@ RunTab("Visual", function(Add, Title, AddFeature)
 		local Workspace = game:GetService("Workspace")
 		local LP = Players.LocalPlayer
 
-		local VL_STEP = 0.05
-		local VL_MAX_TIME = 2.2
-		local VL_MAX_SEG = 50
-		local VL_RATE = 0.08
-		local VL_THICK = 0.18
-		local VL_ALPHA = 0.25
-		local VL_LINGER = 0.5
+		local VL_N = 40
+		local VL_STEP = 0.055
+		local VL_DETECT_RATE = 0.1
+		local VL_PATH_RATE = 0.05
+		local VL_GRACE = 0.2
+		local VL_LINGER = 0.6
+		local VL_THICK = 0.16
+		local VL_OP_NEAR = 0.8
+		local VL_OP_FAR = 0.35
 		local VL_CONE = math.rad(28)
 		local VL_MAX_DIST = 220
 
@@ -5134,23 +5148,46 @@ RunTab("Visual", function(Add, Title, AddFeature)
 			Pool = nil,
 			Ball = nil,
 			Conn = nil,
-			Acc = 0,
+			DetAcc = 0,
+			PathAcc = 0,
 			Math = nil,
 			MathTry = -10,
 			KCache = setmetatable({}, { __mode = "k" }),
 			VCache = setmetatable({}, { __mode = "k" }),
 			VeilSeen = setmetatable({}, { __mode = "k" }),
-			PrevDir = nil,
+			Active = nil,
+			ChargeUntil = 0,
+			LastActive = -10,
+			LastCompute = 0,
 			PrevChar = nil,
-			LastShown = 0,
-			Visible = false,
+			Yaw = nil,
+			Pitch = nil,
+			RawYaw = 0,
+			Rate = 0,
+			TargetRoot = nil,
+			Goal = nil,
+			GoalFlat = nil,
+			Disp = nil,
+			OriginNow = nil,
+			Vis = 0,
+			Shown = false,
 		}
+
+		local function VL_Wrap(a)
+			return (a + math.pi) % (2 * math.pi) - math.pi
+		end
 
 		local function VL_HasWord(s, words)
 			for _, w in ipairs(words) do
 				if string.find(s, w, 1, true) then return true end
 			end
 			return false
+		end
+
+		local function VL_Ping()
+			local ok, v = pcall(function() return LP:GetNetworkPing() end)
+			if ok and type(v) == "number" then return math.clamp(v, 0, 0.4) end
+			return 0.1
 		end
 
 		local function VL_LoadMath()
@@ -5283,33 +5320,70 @@ RunTab("Visual", function(Add, Title, AddFeature)
 			return true, (strong or weak)
 		end
 
-		-- Cari survivor yang paling sejajar dengan arah hadap killer, lalu hitung titik bidik + lead
-		local function VL_FindTarget(killerCh, origin, flat, speed)
-			local bestRoot, bestAng = nil, VL_CONE
+		local function VL_Detect(now)
+			local foundCh, foundRoot = nil, nil
 			for _, pl in ipairs(Players:GetPlayers()) do
-				local tc = pl.Character
-				if tc and tc ~= killerCh then
-					local root = tc:FindFirstChild("HumanoidRootPart")
-					local hum = tc:FindFirstChildOfClass("Humanoid")
-					if root and hum and hum.Health > 0 and not VL_IsKiller(pl, tc) then
-						local d = root.Position - origin
-						local fd = Vector3.new(d.X, 0, d.Z)
-						local m = fd.Magnitude
-						if m > 3 and m < VL_MAX_DIST then
-							local ang = math.acos(math.clamp(flat:Dot(fd.Unit), -1, 1))
-							if ang < bestAng then
-								bestAng = ang
-								bestRoot = root
-							end
+				if pl ~= LP then
+					local ch = pl.Character
+					local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+					if hrp and VL_IsKiller(pl, ch) then
+						local veil, charging = VL_Analyze(ch, pl)
+						if veil and charging then
+							foundCh, foundRoot = ch, hrp
+							break
 						end
 					end
 				end
 			end
-			if not bestRoot then return nil end
-			local av = bestRoot.AssemblyLinearVelocity
+			if foundCh then
+				VL.Active = { ch = foundCh, hrp = foundRoot }
+				VL.ChargeUntil = now + VL_GRACE
+			end
+		end
+
+		-- Sudut survivor terhadap arah hadap killer (nil kalau mati / terlalu dekat / terlalu jauh)
+		local function VL_AngleTo(root, origin, flat)
+			local hum = root.Parent and root.Parent:FindFirstChildOfClass("Humanoid")
+			if not hum or hum.Health <= 0 then return nil end
+			local d = root.Position - origin
+			local fd = Vector3.new(d.X, 0, d.Z)
+			local m = fd.Magnitude
+			if m <= 3 or m >= VL_MAX_DIST then return nil end
+			return math.acos(math.clamp(flat:Dot(fd.Unit), -1, 1))
+		end
+
+		-- Pilih target dengan hysteresis (tidak gonta-ganti) lalu hitung titik bidik + lead gerakan
+		local function VL_PickTarget(killerCh, origin, flat, speed)
+			local cur = VL.TargetRoot
+			local curAng = nil
+			if cur and cur.Parent then curAng = VL_AngleTo(cur, origin, flat) end
+			if curAng and curAng > VL_CONE * 1.35 then curAng = nil end
+			local best, bestAng = nil, VL_CONE
+			for _, pl in ipairs(Players:GetPlayers()) do
+				local tc = pl.Character
+				if tc and tc ~= killerCh then
+					local root = tc:FindFirstChild("HumanoidRootPart")
+					if root and not VL_IsKiller(pl, tc) then
+						local ang = VL_AngleTo(root, origin, flat)
+						if ang and ang < bestAng then
+							best, bestAng = root, ang
+						end
+					end
+				end
+			end
+			if curAng and (not best or bestAng > curAng - 0.12) then
+				best = cur
+			else
+				VL.TargetRoot = best
+			end
+			if not best then
+				VL.TargetRoot = nil
+				return nil
+			end
+			local av = best.AssemblyLinearVelocity
 			local vel = Vector3.new(av.X, 0, av.Z)
 			if vel.Magnitude > 40 then vel = vel.Unit * 40 end
-			local p = bestRoot.Position
+			local p = best.Position
 			local t = (p - origin).Magnitude / speed
 			for _ = 1, 3 do
 				local lead = p + vel * t
@@ -5338,7 +5412,7 @@ RunTab("Visual", function(Add, Title, AddFeature)
 			return (hd / x) * math.cos(theta) + Vector3.new(0, math.sin(theta), 0)
 		end
 
-		-- Simulasi lintasan: raycast tiap 2 sub-langkah supaya ringan
+		-- Lintasan dengan jumlah titik tetap (VL_N + 1) supaya bisa di-interpolasi mulus antar update
 		local function VL_Path(origin, dir, speed, g, killerCh)
 			local params = RaycastParams.new()
 			params.FilterType = Enum.RaycastFilterType.Exclude
@@ -5348,23 +5422,111 @@ RunTab("Visual", function(Add, Title, AddFeature)
 			local pos = origin
 			local vel = dir * speed
 			local grav = Vector3.new(0, -g, 0)
-			local t = 0
-			while t < VL_MAX_TIME do
-				local v1 = vel + grav * VL_STEP
-				local p1 = pos + vel * VL_STEP
-				local p2 = p1 + v1 * VL_STEP
-				local v2 = v1 + grav * VL_STEP
-				local hit = Workspace:Raycast(pos, p2 - pos, params)
-				if hit then
-					if (p1 - pos).Magnitude < (hit.Position - pos).Magnitude then table.insert(pts, p1) end
-					table.insert(pts, hit.Position)
-					return pts
+			local hitPos = nil
+			for i = 1, VL_N do
+				if hitPos then
+					pts[i + 1] = hitPos
+				else
+					local np = pos + vel * VL_STEP
+					local hit = Workspace:Raycast(pos, np - pos, params)
+					if hit then
+						hitPos = hit.Position
+						pts[i + 1] = hitPos
+					else
+						pts[i + 1] = np
+						pos = np
+						vel = vel + grav * VL_STEP
+					end
 				end
-				table.insert(pts, p1)
-				table.insert(pts, p2)
-				pos, vel, t = p2, v2, t + VL_STEP * 2
 			end
 			return pts
+		end
+
+		local function VL_ResetAim()
+			VL.Yaw = nil
+			VL.Pitch = nil
+			VL.Rate = 0
+			VL.TargetRoot = nil
+		end
+
+		-- Hitung arah (hadap -> target -> parabola), haluskan yaw/pitch, simpan lintasan relatif ke origin
+		local function VL_Compute(now)
+			local a = VL.Active
+			if not a then return end
+			local ch, hrp = a.ch, a.hrp
+			if not ch.Parent or not hrp.Parent then return end
+			if VL.PrevChar ~= ch then
+				VL.PrevChar = ch
+				VL_ResetAim()
+				VL.Disp = nil
+			end
+			local dtc = math.clamp(now - VL.LastCompute, 0.01, 0.2)
+			VL.LastCompute = now
+
+			local aimVec = hrp.CFrame.LookVector
+			local headTilt = false
+			local head = ch:FindFirstChild("Head")
+			if head and head:IsA("BasePart") then
+				local hl = head.CFrame.LookVector
+				local hf = Vector3.new(hl.X, 0, hl.Z)
+				local rf = Vector3.new(aimVec.X, 0, aimVec.Z)
+				if hf.Magnitude > 0.1 and rf.Magnitude > 0.1 and hf.Unit:Dot(rf.Unit) > 0.5 then
+					aimVec = hl
+					headTilt = math.abs(hl.Y) >= 0.08
+				end
+			end
+			local flat = Vector3.new(aimVec.X, 0, aimVec.Z)
+			if flat.Magnitude < 0.01 then return end
+			flat = flat.Unit
+
+			local origin = hrp.Position + Vector3.new(0, 1.5, 0) + flat
+			local speed = VL_Speed()
+			local g = VL_Gravity()
+
+			local want
+			local hasTarget = false
+			if headTilt then
+				want = aimVec.Unit
+			else
+				local target = VL_PickTarget(ch, origin, flat, speed)
+				if target then
+					hasTarget = true
+					want = VL_Solve(origin, target, speed, g)
+				else
+					want = flat
+				end
+			end
+
+			local yawRaw = math.atan2(want.X, want.Z)
+			local pitchRaw = math.asin(math.clamp(want.Y, -1, 1))
+			if not VL.Yaw then
+				VL.Yaw, VL.Pitch, VL.RawYaw, VL.Rate = yawRaw, pitchRaw, yawRaw, 0
+			else
+				local inst = VL_Wrap(yawRaw - VL.RawYaw) / dtc
+				VL.Rate = VL.Rate + (inst - VL.Rate) * 0.35
+				VL.RawYaw = yawRaw
+			end
+			-- tanpa target: dahului putaran badan killer sebesar ping + sedikit (prediksi arah hadap)
+			local lead = 0
+			if not hasTarget then
+				lead = math.clamp(VL.Rate * (VL_Ping() + 0.06), -0.4, 0.4)
+			end
+			local k = 1 - math.exp(-dtc * 14)
+			VL.Yaw = VL.Yaw + VL_Wrap(yawRaw + lead - VL.Yaw) * k
+			VL.Pitch = VL.Pitch + (pitchRaw - VL.Pitch) * k
+
+			local cp = math.cos(VL.Pitch)
+			local dir = Vector3.new(cp * math.sin(VL.Yaw), math.sin(VL.Pitch), cp * math.cos(VL.Yaw))
+			local pts = VL_Path(origin, dir, speed, g, ch)
+			local rel = {}
+			for i = 1, #pts do rel[i] = pts[i] - origin end
+			VL.Goal = rel
+			VL.GoalFlat = flat
+			if not VL.Disp then
+				local d = {}
+				for i = 1, #rel do d[i] = rel[i] end
+				VL.Disp = d
+			end
 		end
 
 		local function VL_NewPart(size, shape)
@@ -5384,103 +5546,79 @@ RunTab("Visual", function(Add, Title, AddFeature)
 		end
 
 		local function VL_HideAll()
-			VL.Visible = false
+			VL.Shown = false
 			if VL.Pool then
 				for _, p in ipairs(VL.Pool) do p.Transparency = 1 end
 			end
 			if VL.Ball then VL.Ball.Transparency = 1 end
 		end
 
-		local function VL_Render(pts)
-			if not VL.Pool then return end
-			local n = #pts - 1
-			for i = 1, VL_MAX_SEG do
-				local p = VL.Pool[i]
-				if i <= n then
-					local a, b = pts[i], pts[i + 1]
-					local len = (b - a).Magnitude
-					if len > 0.01 then
-						p.Size = Vector3.new(VL_THICK, VL_THICK, len)
-						p.CFrame = CFrame.lookAt(a, b) * CFrame.new(0, 0, -len / 2)
-						p.Transparency = VL_ALPHA
-					else
-						p.Transparency = 1
-					end
+		-- Tiap frame: titik tampilan mengejar titik tujuan secara halus, origin selalu nempel ke killer
+		local function VL_Render(dt)
+			local goal, disp, origin = VL.Goal, VL.Disp, VL.OriginNow
+			if not goal or not disp or not origin or not VL.Pool then return end
+			local a = 1 - math.exp(-dt * 20)
+			for i = 1, #goal do
+				disp[i] = disp[i]:Lerp(goal[i], a)
+			end
+			for k = 1, VL_N do
+				local p = VL.Pool[k]
+				local p0 = origin + disp[k]
+				local p1 = origin + disp[k + 1]
+				local len = (p1 - p0).Magnitude
+				if len > 0.02 then
+					p.Size = Vector3.new(VL_THICK, VL_THICK, len)
+					p.CFrame = CFrame.lookAt(p0, p1) * CFrame.new(0, 0, -len / 2)
+					local op = VL_OP_NEAR - (VL_OP_NEAR - VL_OP_FAR) * (k / VL_N)
+					p.Transparency = 1 - VL.Vis * op
 				else
 					p.Transparency = 1
 				end
 			end
 			if VL.Ball then
-				VL.Ball.CFrame = CFrame.new(pts[#pts])
-				VL.Ball.Transparency = VL_ALPHA
+				VL.Ball.CFrame = CFrame.new(origin + disp[#disp])
+				VL.Ball.Transparency = 1 - VL.Vis * 0.85
 			end
-			VL.Visible = true
+			VL.Shown = true
 		end
 
-		local function VL_Predict(ch, hrp)
-			if VL.PrevChar ~= ch then
-				VL.PrevChar = ch
-				VL.PrevDir = nil
+		local function VL_Frame(dt)
+			local now = os.clock()
+			VL.DetAcc = VL.DetAcc + dt
+			if VL.DetAcc >= VL_DETECT_RATE then
+				VL.DetAcc = 0
+				pcall(VL_Detect, now)
 			end
-			local aimVec = hrp.CFrame.LookVector
-			local headTilt = false
-			local head = ch:FindFirstChild("Head")
-			if head and head:IsA("BasePart") then
-				local hl = head.CFrame.LookVector
-				local hf = Vector3.new(hl.X, 0, hl.Z)
-				local rf = Vector3.new(aimVec.X, 0, aimVec.Z)
-				if hf.Magnitude > 0.1 and rf.Magnitude > 0.1 and hf.Unit:Dot(rf.Unit) > 0.5 then
-					aimVec = hl
-					headTilt = math.abs(hl.Y) >= 0.08
-				end
-			end
-			local flat = Vector3.new(aimVec.X, 0, aimVec.Z)
-			if flat.Magnitude < 0.01 then return end
-			flat = flat.Unit
-			local origin = hrp.Position + Vector3.new(0, 1.5, 0) + flat
-			local speed = VL_Speed()
-			local g = VL_Gravity()
-			local dir
-			if headTilt then
-				dir = aimVec.Unit
-			else
-				local target = VL_FindTarget(ch, origin, flat, speed)
-				if target then
-					dir = VL_Solve(origin, target, speed, g)
-				else
-					dir = flat
-				end
-			end
-			if VL.PrevDir then dir = VL.PrevDir:Lerp(dir, 0.6) end
-			if dir.Magnitude < 0.001 then return end
-			dir = dir.Unit
-			VL.PrevDir = dir
-			VL_Render(VL_Path(origin, dir, speed, g, ch))
-		end
 
-		local function VL_Update()
-			VL_LoadMath()
-			local foundCh, foundRoot = nil, nil
-			for _, pl in ipairs(Players:GetPlayers()) do
-				if pl ~= LP then
-					local ch = pl.Character
-					local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-					if hrp and VL_IsKiller(pl, ch) then
-						local veil, charging = VL_Analyze(ch, pl)
-						if veil and charging then
-							foundCh, foundRoot = ch, hrp
-							break
-						end
-					end
+			local a = VL.Active
+			local active = a ~= nil and now < VL.ChargeUntil and a.ch.Parent ~= nil and a.hrp.Parent ~= nil
+			if active then
+				VL.LastActive = now
+				VL.PathAcc = VL.PathAcc + dt
+				if VL.PathAcc >= VL_PATH_RATE or not VL.Goal then
+					VL.PathAcc = 0
+					pcall(VL_Compute, now)
+				end
+				if VL.GoalFlat then
+					VL.OriginNow = a.hrp.Position + Vector3.new(0, 1.5, 0) + VL.GoalFlat
 				end
 			end
-			if foundCh then
-				VL.LastShown = os.clock()
-				VL_Predict(foundCh, foundRoot)
-			else
-				VL.PrevDir = nil
-				if VL.Visible and os.clock() - VL.LastShown > VL_LINGER then VL_HideAll() end
+
+			local want = 0
+			if VL.Goal and (active or now - VL.LastActive < VL_LINGER) then want = 1 end
+			local rate = 9
+			if want == 1 then rate = 16 end
+			VL.Vis = VL.Vis + (want - VL.Vis) * (1 - math.exp(-dt * rate))
+			if VL.Vis < 0.02 then
+				if VL.Shown then VL_HideAll() end
+				if want == 0 then
+					VL.Goal = nil
+					VL.Disp = nil
+					VL_ResetAim()
+				end
+				return
 			end
+			VL_Render(dt)
 		end
 
 		local function VL_Stop()
@@ -5494,28 +5632,32 @@ RunTab("Visual", function(Add, Title, AddFeature)
 			end
 			VL.Pool = nil
 			VL.Ball = nil
-			VL.Visible = false
-			VL.PrevDir = nil
+			VL.Active = nil
+			VL.Goal = nil
+			VL.Disp = nil
+			VL.Vis = 0
+			VL.Shown = false
 			VL.PrevChar = nil
+			VL_ResetAim()
 		end
 
 		local function VL_Start()
 			if VL.Folder then return end
+			VL_LoadMath()
 			local folder = Instance.new("Folder")
 			folder.Name = "FluxVeilLines"
 			folder.Parent = Workspace
 			VL.Folder = folder
 			VL.Pool = {}
-			for i = 1, VL_MAX_SEG do
+			for i = 1, VL_N do
 				VL.Pool[i] = VL_NewPart(Vector3.new(VL_THICK, VL_THICK, 1), nil)
 			end
 			VL.Ball = VL_NewPart(Vector3.new(1.2, 1.2, 1.2), Enum.PartType.Ball)
-			VL.Acc = 0
-			VL.Conn = RunService.Heartbeat:Connect(function(dt)
-				VL.Acc = VL.Acc + dt
-				if VL.Acc < VL_RATE then return end
-				VL.Acc = 0
-				pcall(VL_Update)
+			VL.DetAcc = 0
+			VL.PathAcc = 0
+			VL.Vis = 0
+			VL.Conn = RunService.RenderStepped:Connect(function(dt)
+				pcall(VL_Frame, dt)
 			end)
 		end
 
