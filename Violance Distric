@@ -2944,16 +2944,18 @@ do
 	local TOF_BoundRemote = nil
 
 	-- ===== INSTANT CHARGE =====
-	-- Data game (TwistoffateTuning): step1 jam 0.4/empty 0.8 (60% / 20%), step2 jam 0.2/empty 0.65 (80% / 35%),
-	-- step3 jam 0 / empty 0.5 (100% / 50%). stepFor() = step terakhir yang at-nya <= lama hold.
-	-- Penyebab status "meletup/kosong" padahal peluru keluar: tembakan tertunda lepas 0.03 dtk lebih awal,
-	-- jadi lama hold di client < at step 1 -> client hitung step 1 (jam 0.4) walau server sudah dikirim step 3.
-	-- Solusi: semua STEPS[i].at = 0 -> client selalu step terakhir (crosshair, cek jam, waktu minimum hold),
-	-- dan args[3] di Fire tetap dipaksa step terakhir -> server dan client sama-sama step 3.
-	local IC = { Enabled = false, Backup = nil, Steps = 3 }
-	local IC_MIN = 0
-	local IC_DEFAULT_AT = { 0.75, 1.8, 3 }
-	local IC_DEFAULT_RANKED = { [2] = 1.3, [3] = 2 }
+	-- Logic game TIDAK disentuh (jam/empty/chance tetap asli). Yang dilakukan cuma satu hal:
+	-- waktu tiap step (at) dibuat sangat kecil tapi BERURUTAN (0.001/0.002/0.003), jadi sejak mulai hold
+	-- client langsung ada di step terakhir (crosshair tahap akhir, step 3 dikirim ke server secara natural).
+	-- Berurutan (bukan 0/sama) supaya crosshair tidak kena pembagian nol / efek aneh.
+	-- Argumen Fire hanya dipaksa ke step terakhir kalau module Tuning tidak ditemukan (cadangan).
+	local IC = { Enabled = false, Backup = nil, Steps = 3, TuningOk = false }
+	local IC_AT = 0.001
+	local IC_DEF = {
+		{ casual = 0.75 },
+		{ casual = 1.8, ranked = 1.3 },
+		{ casual = 3, ranked = 2 },
+	}
 	local function IC_Tuning()
 		local ok, mod = pcall(function()
 			return require(ReplicatedStorage.Modules.Items.TwistOfFate.TwistoffateTuning)
@@ -2963,36 +2965,44 @@ do
 	end
 	local function IC_Apply(on)
 		local mod = IC_Tuning()
-		if not mod then return false end
+		if not mod then
+			IC.TuningOk = false
+			return false
+		end
 		IC.Steps = #mod.STEPS
 		if on then
+			IC.TuningOk = true
 			if not IC.Backup then
 				IC.Backup = {}
 				for i, s in ipairs(mod.STEPS) do
 					local casual, ranked = s.casual, s.ranked
-					if type(casual) ~= "number" or casual <= 0.01 then
-						casual = IC_DEFAULT_AT[i] or 0.75
-						ranked = IC_DEFAULT_RANKED[i]
+					-- nilai sudah pernah diubah (script dimuat ulang): pakai default game
+					if IC_DEF[i] and (type(casual) ~= "number" or casual < 0.5) then
+						casual, ranked = IC_DEF[i].casual, IC_DEF[i].ranked
 					end
 					IC.Backup[i] = { casual = casual, ranked = ranked }
 				end
 			end
-			for _, s in ipairs(mod.STEPS) do
-				s.at = IC_MIN
-				s.casual = IC_MIN
-				if s.ranked ~= nil then s.ranked = IC_MIN end
-			end
-		elseif IC.Backup then
-			local ranked = ReplicatedStorage:GetAttribute("RankedMode") == true
 			for i, s in ipairs(mod.STEPS) do
-				local b = IC.Backup[i]
-				if b then
-					s.casual = b.casual
-					s.ranked = b.ranked
-					s.at = (ranked and b.ranked) or b.casual
-				end
+				local at = IC_AT * i
+				s.at = at
+				s.casual = at
+				if s.ranked ~= nil then s.ranked = at end
 			end
-			IC.Backup = nil
+		else
+			IC.TuningOk = false
+			if IC.Backup then
+				local ranked = ReplicatedStorage:GetAttribute("RankedMode") == true
+				for i, s in ipairs(mod.STEPS) do
+					local b = IC.Backup[i]
+					if b then
+						s.casual = b.casual
+						s.ranked = b.ranked
+						s.at = (ranked and b.ranked) or b.casual
+					end
+				end
+				IC.Backup = nil
+			end
 		end
 		return true
 	end
@@ -3000,7 +3010,7 @@ do
 	local function TOF_Handler(args, self)
 		if SHARED.gen ~= MY_GEN then return nil end
 		local changed = false
-		if IC.Enabled and type(args[3]) == "number" and args[3] < IC.Steps then
+		if IC.Enabled and not IC.TuningOk and type(args[3]) == "number" and args[3] < IC.Steps then
 			args[3] = IC.Steps
 			changed = true
 		end
@@ -6818,7 +6828,7 @@ end)
 	WE_Toggle.Color = WE_Row:Color(WE.Color, function(c) WE.Color = c; for _, d in pairs(WE.Objects) do if d.box then d.box.Color3 = c end end end)
 
 	-- ============================================================
-	-- 12. VEIL SPEAR LINE (realtime prediksi arah tombak Veil, tidak peduli role) - versi smooth
+	-- 12. VEIL SPEAR LINE (realtime prediksi arah tombak Veil, tidak peduli role) - versi tipis + smooth
 	-- ============================================================
 	do
 		local Players = game:GetService("Players")
@@ -6827,15 +6837,15 @@ end)
 		local Workspace = game:GetService("Workspace")
 		local LP = Players.LocalPlayer
 
-		local VL_N = 40
-		local VL_STEP = 0.055
+		local VL_N = 32
+		local VL_STEP = 0.07
 		local VL_DETECT_RATE = 0.1
-		local VL_PATH_RATE = 0.05
+		local VL_PATH_RATE = 0.033
 		local VL_GRACE = 0.2
 		local VL_LINGER = 0.6
-		local VL_THICK = 0.16
-		local VL_OP_NEAR = 0.8
-		local VL_OP_FAR = 0.35
+		local VL_THICK = 0.06
+		local VL_OP_NEAR = 0.85
+		local VL_OP_FAR = 0.4
 		local VL_CONE = math.rad(28)
 		local VL_MAX_DIST = 220
 
@@ -6849,12 +6859,14 @@ end)
 			Color = Color3.fromRGB(255, 60, 60),
 			Folder = nil,
 			Pool = nil,
-			Ball = nil,
+			Ring = nil,
 			Conn = nil,
 			DetAcc = 0,
 			PathAcc = 0,
 			Math = nil,
 			MathTry = -10,
+			Ping = 0.1,
+			PingAt = -10,
 			KCache = setmetatable({}, { __mode = "k" }),
 			VCache = setmetatable({}, { __mode = "k" }),
 			VeilSeen = setmetatable({}, { __mode = "k" }),
@@ -6865,19 +6877,35 @@ end)
 			PrevChar = nil,
 			Yaw = nil,
 			Pitch = nil,
+			YawV = 0,
+			PitchV = 0,
 			RawYaw = 0,
 			Rate = 0,
 			TargetRoot = nil,
 			Goal = nil,
-			GoalFlat = nil,
+			OriginOff = nil,
 			Disp = nil,
 			OriginNow = nil,
 			Vis = 0,
 			Shown = false,
+			RenderOrigin = nil,
+			RenderVis = 0,
+			SegLen = {},
+			SegTr = {},
+			MoveParts = {},
+			MoveCfs = {},
 		}
 
 		local function VL_Wrap(a)
 			return (a + math.pi) % (2 * math.pi) - math.pi
+		end
+
+		-- Pegas teredam kritis: gerak halus tanpa overshoot (cur, vel, target, omega, dt) -> pos, vel
+		local function VL_Spring(cur, vel, target, omega, dt)
+			local x = cur - target
+			local e = math.exp(-omega * dt)
+			local temp = (vel + omega * x) * dt
+			return target + (x + temp) * e, (vel - omega * temp) * e
 		end
 
 		local function VL_HasWord(s, words)
@@ -6888,9 +6916,13 @@ end)
 		end
 
 		local function VL_Ping()
-			local ok, v = pcall(function() return LP:GetNetworkPing() end)
-			if ok and type(v) == "number" then return math.clamp(v, 0, 0.4) end
-			return 0.1
+			local now = os.clock()
+			if now - VL.PingAt >= 0.5 then
+				VL.PingAt = now
+				local ok, v = pcall(function() return LP:GetNetworkPing() end)
+				if ok and type(v) == "number" then VL.Ping = math.clamp(v, 0, 0.4) end
+			end
+			return VL.Ping
 		end
 
 		local function VL_LoadMath()
@@ -7148,11 +7180,13 @@ end)
 		local function VL_ResetAim()
 			VL.Yaw = nil
 			VL.Pitch = nil
+			VL.YawV = 0
+			VL.PitchV = 0
 			VL.Rate = 0
 			VL.TargetRoot = nil
 		end
 
-		-- Hitung arah (hadap -> target -> parabola), haluskan yaw/pitch, simpan lintasan relatif ke origin
+		-- Hitung arah (hadap -> target -> parabola), haluskan yaw/pitch dengan pegas, simpan lintasan relatif ke origin
 		local function VL_Compute(now)
 			local a = VL.Active
 			if not a then return end
@@ -7182,7 +7216,19 @@ end)
 			if flat.Magnitude < 0.01 then return end
 			flat = flat.Unit
 
-			local origin = hrp.Position + Vector3.new(0, 1.5, 0) + flat
+			-- origin tepat di kepala killer (cadangan: HRP + 1.5), sedikit ke depan,
+			-- digeser sejauh setengah ping searah gerak killer (posisi replikasi selalu telat)
+			local base
+			if head and head:IsA("BasePart") then
+				base = head.Position
+			else
+				base = hrp.Position + Vector3.new(0, 1.5, 0)
+			end
+			local av = hrp.AssemblyLinearVelocity
+			local ext = Vector3.new(av.X, 0, av.Z) * math.min(VL_Ping(), 0.12) * 0.5
+			local origin = base + flat * 0.6 + ext
+			VL.OriginOff = origin - hrp.Position
+
 			local speed = VL_Speed()
 			local g = VL_Gravity()
 
@@ -7204,6 +7250,7 @@ end)
 			local pitchRaw = math.asin(math.clamp(want.Y, -1, 1))
 			if not VL.Yaw then
 				VL.Yaw, VL.Pitch, VL.RawYaw, VL.Rate = yawRaw, pitchRaw, yawRaw, 0
+				VL.YawV, VL.PitchV = 0, 0
 			else
 				local inst = VL_Wrap(yawRaw - VL.RawYaw) / dtc
 				VL.Rate = VL.Rate + (inst - VL.Rate) * 0.35
@@ -7214,9 +7261,9 @@ end)
 			if not hasTarget then
 				lead = math.clamp(VL.Rate * (VL_Ping() + 0.06), -0.4, 0.4)
 			end
-			local k = 1 - math.exp(-dtc * 14)
-			VL.Yaw = VL.Yaw + VL_Wrap(yawRaw + lead - VL.Yaw) * k
-			VL.Pitch = VL.Pitch + (pitchRaw - VL.Pitch) * k
+			local targetYaw = VL.Yaw + VL_Wrap(yawRaw + lead - VL.Yaw)
+			VL.Yaw, VL.YawV = VL_Spring(VL.Yaw, VL.YawV, targetYaw, 20, dtc)
+			VL.Pitch, VL.PitchV = VL_Spring(VL.Pitch, VL.PitchV, pitchRaw, 20, dtc)
 
 			local cp = math.cos(VL.Pitch)
 			local dir = Vector3.new(cp * math.sin(VL.Yaw), math.sin(VL.Pitch), cp * math.cos(VL.Yaw))
@@ -7224,7 +7271,6 @@ end)
 			local rel = {}
 			for i = 1, #pts do rel[i] = pts[i] - origin end
 			VL.Goal = rel
-			VL.GoalFlat = flat
 			if not VL.Disp then
 				local d = {}
 				for i = 1, #rel do d[i] = rel[i] end
@@ -7232,7 +7278,7 @@ end)
 			end
 		end
 
-		local function VL_NewPart(size, shape)
+		local function VL_NewPart(size)
 			local p = Instance.new("Part")
 			p.Anchored = true
 			p.CanCollide = false
@@ -7243,44 +7289,108 @@ end)
 			p.Color = VL.Color
 			p.Transparency = 1
 			p.Size = size
-			if shape then p.Shape = shape end
 			p.Parent = VL.Folder
 			return p
 		end
 
-		local function VL_HideAll()
-			VL.Shown = false
-			if VL.Pool then
-				for _, p in ipairs(VL.Pool) do p.Transparency = 1 end
-			end
-			if VL.Ball then VL.Ball.Transparency = 1 end
+		-- Penanda ujung lintasan: lingkaran OUTLINE saja (BillboardGui + UIStroke), ukuran tetap di layar
+		local function VL_NewRing()
+			local anchor = Instance.new("Part")
+			anchor.Anchored = true
+			anchor.CanCollide = false
+			anchor.CanQuery = false
+			anchor.CanTouch = false
+			anchor.CastShadow = false
+			anchor.Transparency = 1
+			anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+			anchor.Parent = VL.Folder
+			local bb = Instance.new("BillboardGui")
+			bb.Size = UDim2.fromOffset(20, 20)
+			bb.AlwaysOnTop = true
+			bb.LightInfluence = 0
+			bb.Adornee = anchor
+			bb.Parent = anchor
+			local fr = Instance.new("Frame")
+			fr.BackgroundTransparency = 1
+			fr.BorderSizePixel = 0
+			fr.Size = UDim2.fromScale(1, 1)
+			fr.Parent = bb
+			local cr = Instance.new("UICorner")
+			cr.CornerRadius = UDim.new(1, 0)
+			cr.Parent = fr
+			local st = Instance.new("UIStroke")
+			st.Thickness = 1.5
+			st.Color = VL.Color
+			st.Transparency = 1
+			st.Parent = fr
+			return { part = anchor, stroke = st }
 		end
 
-		-- Tiap frame: titik tampilan mengejar titik tujuan secara halus, origin selalu nempel ke killer
+		local function VL_HideAll()
+			VL.Shown = false
+			VL.RenderOrigin = nil
+			if VL.Pool then
+				for k, p in ipairs(VL.Pool) do
+					p.Transparency = 1
+					VL.SegTr[k] = 1
+				end
+			end
+			if VL.Ring then VL.Ring.stroke.Transparency = 1 end
+		end
+
+		-- Tiap frame: titik tampilan mengejar titik tujuan secara halus, origin selalu nempel ke killer.
+		-- Kalau sudah diam (selisih < 0.004) tidak ada property yang ditulis -> ringan.
 		local function VL_Render(dt)
 			local goal, disp, origin = VL.Goal, VL.Disp, VL.OriginNow
 			if not goal or not disp or not origin or not VL.Pool then return end
-			local a = 1 - math.exp(-dt * 20)
+			local a = 1 - math.exp(-dt * 22)
+			local maxD = 0
 			for i = 1, #goal do
-				disp[i] = disp[i]:Lerp(goal[i], a)
+				local nd = disp[i]:Lerp(goal[i], a)
+				disp[i] = nd
+				local m = (goal[i] - nd).Magnitude
+				if m > maxD then maxD = m end
 			end
+			local moved = (VL.RenderOrigin == nil) or (origin - VL.RenderOrigin).Magnitude > 0.004
+			local visChanged = math.abs(VL.Vis - VL.RenderVis) > 0.004
+			if VL.Shown and maxD < 0.004 and not moved and not visChanged then return end
+			VL.RenderOrigin = origin
+			VL.RenderVis = VL.Vis
+
+			local mp, mc = VL.MoveParts, VL.MoveCfs
+			table.clear(mp)
+			table.clear(mc)
+			local n = 0
 			for k = 1, VL_N do
 				local p = VL.Pool[k]
 				local p0 = origin + disp[k]
 				local p1 = origin + disp[k + 1]
 				local len = (p1 - p0).Magnitude
+				local tr = 1
 				if len > 0.02 then
-					p.Size = Vector3.new(VL_THICK, VL_THICK, len)
-					p.CFrame = CFrame.lookAt(p0, p1) * CFrame.new(0, 0, -len / 2)
-					local op = VL_OP_NEAR - (VL_OP_NEAR - VL_OP_FAR) * (k / VL_N)
-					p.Transparency = 1 - VL.Vis * op
-				else
-					p.Transparency = 1
+					if math.abs(len - VL.SegLen[k]) > 0.01 then
+						p.Size = Vector3.new(VL_THICK, VL_THICK, len)
+						VL.SegLen[k] = len
+					end
+					n = n + 1
+					mp[n] = p
+					mc[n] = CFrame.lookAt(p0, p1) * CFrame.new(0, 0, -len / 2)
+					tr = 1 - VL.Vis * (VL_OP_NEAR - (VL_OP_NEAR - VL_OP_FAR) * (k / VL_N))
+				end
+				if math.abs(tr - VL.SegTr[k]) > 0.01 then
+					p.Transparency = tr
+					VL.SegTr[k] = tr
 				end
 			end
-			if VL.Ball then
-				VL.Ball.CFrame = CFrame.new(origin + disp[#disp])
-				VL.Ball.Transparency = 1 - VL.Vis * 0.85
+			if n > 0 then
+				local ok = pcall(Workspace.BulkMoveTo, Workspace, mp, mc, Enum.BulkMoveMode.FireCFrameChanged)
+				if not ok then
+					for i = 1, n do mp[i].CFrame = mc[i] end
+				end
+			end
+			if VL.Ring then
+				VL.Ring.part.CFrame = CFrame.new(origin + disp[#disp])
+				VL.Ring.stroke.Transparency = 1 - VL.Vis * 0.9
 			end
 			VL.Shown = true
 		end
@@ -7302,8 +7412,8 @@ end)
 					VL.PathAcc = 0
 					pcall(VL_Compute, now)
 				end
-				if VL.GoalFlat then
-					VL.OriginNow = a.hrp.Position + Vector3.new(0, 1.5, 0) + VL.GoalFlat
+				if VL.OriginOff then
+					VL.OriginNow = a.hrp.Position + VL.OriginOff
 				end
 			end
 
@@ -7334,12 +7444,13 @@ end)
 				VL.Folder = nil
 			end
 			VL.Pool = nil
-			VL.Ball = nil
+			VL.Ring = nil
 			VL.Active = nil
 			VL.Goal = nil
 			VL.Disp = nil
 			VL.Vis = 0
 			VL.Shown = false
+			VL.RenderOrigin = nil
 			VL.PrevChar = nil
 			VL_ResetAim()
 		end
@@ -7353,12 +7464,15 @@ end)
 			VL.Folder = folder
 			VL.Pool = {}
 			for i = 1, VL_N do
-				VL.Pool[i] = VL_NewPart(Vector3.new(VL_THICK, VL_THICK, 1), nil)
+				VL.Pool[i] = VL_NewPart(Vector3.new(VL_THICK, VL_THICK, 1))
+				VL.SegLen[i] = 0
+				VL.SegTr[i] = 1
 			end
-			VL.Ball = VL_NewPart(Vector3.new(1.2, 1.2, 1.2), Enum.PartType.Ball)
+			VL.Ring = VL_NewRing()
 			VL.DetAcc = 0
 			VL.PathAcc = 0
 			VL.Vis = 0
+			VL.RenderVis = 0
 			VL.Conn = RunService.RenderStepped:Connect(function(dt)
 				pcall(VL_Frame, dt)
 			end)
@@ -7374,7 +7488,7 @@ end)
 			if VL.Pool then
 				for _, p in ipairs(VL.Pool) do p.Color = c end
 			end
-			if VL.Ball then VL.Ball.Color = c end
+			if VL.Ring then VL.Ring.stroke.Color = c end
 		end)
 		pcall(function()
 			gui.Destroying:Connect(function()
