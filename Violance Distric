@@ -1,8 +1,4 @@
 
--- ===== FLUX HUB FIXED - BAGIAN 1/3 =====
--- Baris 1 sampai sebelum RunTab("Information", ...)
--- Tempel apa adanya. Lanjutan di pesan berikutnya.
-
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -41,7 +37,7 @@ end)
 -- ===== END GLOBAL ROLE HELPERS =====
 
 local GUI_NAME = "RobloxCoreUI_" .. tostring(math.random(1000, 9999))
-local SIZE_FACTOR = 0.6
+local SIZE_FACTOR = 0.78 -- menu utama sedikit lebih besar, tetap auto menyesuaikan tiap resolusi lewat UIS.main()
 local DRAG_SMOOTH = 20
 
 local ICONS = {
@@ -1822,6 +1818,18 @@ end)
 	local ADC_ABYSSAL = "rbxassetid://109126228335696"
 	local ADC_VIM = game:GetService("VirtualInputManager")
 	local ADC_Mobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+	-- FIX: cara lama cuma menyimulasikan tombol (key event / klik tombol mobile), yang kadang tidak
+	-- benar-benar membuat karakter jongkok (tergantung binding/anti-cheat). Sesuai data yang dikonfirmasi
+	-- di game: ReplicatedStorage.Remotes.Chase.Runevent:FireServer(character, false) adalah remote yang
+	-- SAMA dipakai game sendiri saat menekan tombol jongkok (false = jongkok/tidak lari, true = lari lagi).
+	-- Remote ini dipakai langsung sebagai cara utama; simulasi tombol lama dipakai sebagai cadangan saja.
+	local function ADC_RunEvent()
+		local ok, ev = pcall(function()
+			return ReplicatedStorage:WaitForChild("Remotes", 2):WaitForChild("Chase", 2):WaitForChild("Runevent", 2)
+		end)
+		if ok then return ev end
+		return nil
+	end
 	local function ADC_GetCrouchBtn()
 		local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
 		if not pg then return nil end
@@ -1833,6 +1841,14 @@ end)
 		return nil
 	end
 	local function ADC_FireCrouch(down)
+		local char = Players.LocalPlayer.Character
+		local ev = char and ADC_RunEvent()
+		if ev then
+			-- down=true artinya "mau jongkok" -> kirim isRunning = false; down=false -> lari lagi (true)
+			local okFire = pcall(function() ev:FireServer(char, not down) end)
+			if okFire then return end
+		end
+		-- cadangan kalau remote tidak ditemukan / gagal
 		if ADC_Mobile then
 			local btn = ADC_GetCrouchBtn()
 			if btn then pcall(function() firesignal(btn.MouseButton1Click) end); return end
@@ -4894,6 +4910,7 @@ do
 		AIM_PART = "HumanoidRootPart",
 		AIM_OFFSET = Vector3.new(0, 0.5, 0),
 		MAX_DISTANCE = 75,
+		MIN_DISTANCE = 4, -- sudah masuk jarak dekat ini -> kunci berhenti total, tidak pindah target
 		MAX_ANGLE = 65,
 		DIST_WEIGHT = 0.2,
 		SMOOTH_SPEED = 10,
@@ -5091,6 +5108,13 @@ do
 
 		local part = tchar:FindFirstChild(CONFIG.AIM_PART)
 		if not part then session.target = nil; session.lost = true; return end
+
+		-- Sudah masuk jarak dekat: berhenti mengunci total, jangan pindah ke target lain
+		local myHRP = char:FindFirstChild("HumanoidRootPart")
+		if myHRP and (part.Position - myHRP.Position).Magnitude <= CONFIG.MIN_DISTANCE then
+			resetSession()
+			return
+		end
 
 		if not isVisible(origin, tchar, char) then
 			session.lostTime = session.lostTime + dt
@@ -6425,15 +6449,15 @@ local function MP_Update()
 	local killerName, isYou, selectedKiller = MP_ReadKiller()
 	local killerTxt
 	if killerName and isYou then
-		killerTxt = '<font color="#FF0000">(You)</font>'
+		killerTxt = '<font color="#FF5B5B">(You)</font>'
 	elseif killerName then
-		killerTxt = '<font color="#FF0000">' .. MP_Esc(killerName) .. '</font>'
+		killerTxt = '<font color="#FF5B5B">' .. MP_Esc(killerName) .. '</font>'
 	else
-		killerTxt = '<font color="#FF0000">Unknown</font>'
+		killerTxt = '<font color="#FF5B5B">Unknown</font>'
 	end
 
 	local killerSpec = tostring(selectedKiller or "Unknown")
-	local killerSpecTxt = '<font color="#FF0000">' .. MP_Esc(killerSpec) .. '</font>'
+	local killerSpecTxt = '<font color="#FF5B5B">' .. MP_Esc(killerSpec) .. '</font>'
 
 	local map = workspace:FindFirstChild("Map")
 	local exists = map ~= nil
@@ -6757,7 +6781,6 @@ PK_Row:Toggle(false, function(state)
 	end
 end)
 
-	-- ============================================================
 	-- 10. WINDOW ESP (hanya part Bottom, window tidak ikut)
 	-- ============================================================
 	local WE = { Enabled = false, Objects = {}, Scanned = {}, Conns = {}, Color = Color3.fromRGB(255, 255, 255), ShowHL = true, Retry = setmetatable({}, { __mode = "k" }) }
@@ -6800,6 +6823,7 @@ end)
 		box.AlwaysOnTop = true
 		box.ZIndex = 5
 		box.Parent = bottom
+		if shared.FluxSelfOccRegister then shared.FluxSelfOccRegister(box) end -- ESP tidak tembus badan sendiri
 		WE.Objects[win] = { bottom = bottom, box = box }
 	end
 	local function WE_Scan()
@@ -7701,35 +7725,29 @@ local function CD_Frame(dt)
 	local cam = workspace.CurrentCamera
 	local char = Players.LocalPlayer.Character
 	if not cam or not char then CD.S1 = nil; CD.S2 = nil; return end
-	-- target = titik fokus kamera sendiri (sudah halus), bukan posisi fisika HRP -> tidak ada judder
-	local focus = cam.Focus.Position
-	if CD.Char ~= char or not CD.S1 or (CD.S2 - focus).Magnitude > 25 then
+	local truePos = cam.CFrame.Position
+	if CD.Char ~= char or not CD.S1 or (CD.S2 - truePos).Magnitude > 25 then
 		CD.Char = char
-		CD.S1 = focus
-		CD.S2 = focus
-		return
-	end
-	if (focus - cam.CFrame.Position).Magnitude < 1.5 then
-		CD.S1 = focus
-		CD.S2 = focus
+		CD.S1 = truePos
+		CD.S2 = truePos
 		return
 	end
 	local a = 1 - math.exp(-math.min(dt, 0.05) * CD_Speed())
-	CD.S1 = CD.S1 + (focus - CD.S1) * a
+	CD.S1 = CD.S1 + (truePos - CD.S1) * a
 	CD.S2 = CD.S2 + (CD.S1 - CD.S2) * a
-	local lag = CD.S2 - focus
+	local lag = CD.S2 - truePos
 	local m = lag.Magnitude
 	if m < 0.01 then
-		CD.S1 = focus
-		CD.S2 = focus
+		CD.S1 = truePos
+		CD.S2 = truePos
 		return
 	end
 	if m > 6 then
 		lag = lag * (6 / m)
-		CD.S2 = focus + lag
+		CD.S2 = truePos + lag
 	end
+	-- posisi digeser ke "masa lalu" (lag), rotasi tidak diubah; cam.Focus TIDAK disentuh sama sekali
 	cam.CFrame = cam.CFrame + lag
-	cam.Focus = cam.Focus + lag
 end
 local function CD_Bind()
 	CD_Unbind()
@@ -10522,6 +10540,11 @@ task.spawn(function()
 		return false
 	end
 	shared.FluxSelfOcc = selfOccluded
+	-- fitur lain (mis. Window ESP) yang membuat adornment di luar PlayerGui/gui sendiri
+	-- bisa daftar manual lewat ini supaya ikut dicek tidak-tembus-badan-sendiri
+	shared.FluxSelfOccRegister = function(inst)
+		if inst then consider(inst) end
+	end
 
 	local function anchorPoint(inst)
 		local cam = workspace.CurrentCamera
@@ -10663,6 +10686,7 @@ task.spawn(function()
 		end)
 	end
 	shared.FluxSelfOcc = nil
+	shared.FluxSelfOccRegister = nil
 	clearMask()
 end)
 
