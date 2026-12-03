@@ -3118,6 +3118,148 @@ local AST_Toggle = AST_RefRow:Toggle(false, function(state)
 end)
 AST_RefRow:Dropdown({ "NORMAL", "INSTANT" }, "INSTANT", function(v) AST.Mode = v end)
 
+do
+	local FG = { Armed = false, Locked = false, Range = 30, Btn = nil, Tok = 0 }
+	local LP = Players.LocalPlayer
+	local GREEN, RED = Color3.fromRGB(46, 160, 67), Color3.fromRGB(205, 50, 50)
+	local BW, BH = 100, 28
+
+	local function FG_Remote(n)
+		local r = ReplicatedStorage:FindFirstChild("Remotes")
+		r = r and r:FindFirstChild("Generator")
+		return r and r:FindFirstChild(n)
+	end
+	local function FG_Guid()
+		return string.lower(HttpService:GenerateGUID(false))
+	end
+	local function FG_Prog(g)
+		local v = g:GetAttribute("RepairProgress") or g:GetAttribute("ProgressRepair") or g:GetAttribute("Progress")
+		return type(v) == "number" and v or 0
+	end
+	local function FG_Points(g)
+		local t = {}
+		for _, c in ipairs(g:GetChildren()) do
+			if string.find(c.Name, "GeneratorPoint", 1, true) then t[#t + 1] = c end
+		end
+		return t
+	end
+	local function FG_Nearest(root)
+		local map = workspace:FindFirstChild("Map")
+		local gens = map and map:FindFirstChild("Generators")
+		if not gens then return nil end
+		local best, bd = nil, FG.Range
+		for _, g in ipairs(gens:GetChildren()) do
+			if FG_Prog(g) < 100 then
+				local ok, pos = pcall(function() return g:GetPivot().Position end)
+				if ok then
+					local d = (pos - root.Position).Magnitude
+					if d < bd then best, bd = g, d end
+				end
+			end
+		end
+		return best
+	end
+	local function FG_Stop(g)
+		local ev, ch = FG_Remote("RepairEvent"), LP.Character
+		if not (ev and ch and g) then return end
+		for _, pt in ipairs(FG_Points(g)) do
+			pcall(function() ev:FireServer(pt, false, nil, FG_Guid(), ch) end)
+		end
+	end
+	local function FG_Run(my)
+		local last, startP, t0, reported = nil, 0, 0, false
+		while FG.Armed and FG.Tok == my do
+			local ch = LP.Character
+			local root = ch and ch:FindFirstChild("HumanoidRootPart")
+			local ev = FG_Remote("RepairEvent")
+			if root and ev and not ROLE_KILLER then
+				local g = FG_Nearest(root)
+				if g ~= last then
+					if last then FG_Stop(last) end
+					last = g
+					if g then startP = FG_Prog(g); t0 = os.clock(); reported = false end
+				end
+				if g then
+					for _, pt in ipairs(FG_Points(g)) do
+						pcall(function() ev:FireServer(pt, true, nil, FG_Guid(), ch) end)
+					end
+					if not reported and os.clock() - t0 >= 4 then
+						reported = true
+						pcall(showNotif, "Fast Generator", string.format("Progress +%.1f", FG_Prog(g) - startP), ICONS.Logo, 2)
+					end
+				end
+			end
+			task.wait(0.1)
+		end
+		if last then FG_Stop(last) end
+	end
+
+	task.spawn(function()
+		local conn, cur
+		while gui.Parent do
+			local ev = FG_Remote("SkillCheckEvent")
+			if ev and ev ~= cur then
+				cur = ev
+				if conn then conn:Disconnect() end
+				conn = ev.OnClientEvent:Connect(function(gen, pt, tok)
+					if not FG.Armed then return end
+					local res, ch = FG_Remote("SkillCheckResultEvent"), LP.Character
+					if res and ch and gen and pt then
+						pcall(function()
+							res:FireServer("neutral", 0, gen, pt, type(tok) == "string" and tok or FG_Guid(), ch)
+						end)
+					end
+				end)
+			end
+			task.wait(1)
+		end
+		if conn then conn:Disconnect() end
+	end)
+
+	local function FG_Paint()
+		if FG.Btn then FG.Btn.BackgroundColor3 = FG.Armed and RED or GREEN end
+	end
+	local function FG_SetArmed(v)
+		if FG.Armed == v then return end
+		FG.Armed = v
+		FG.Tok = FG.Tok + 1
+		FG_Paint()
+		if v then
+			local my = FG.Tok
+			task.spawn(FG_Run, my)
+		end
+	end
+	local function FG_Show()
+		if FG.Btn then FG.Btn.Visible = true; FG_Paint(); return end
+		local v = viewportSize()
+		local b = make("TextButton", { Name = "Float_FastGenerator", Position = UDim2.new(0, 16, 0, math.floor(v.Y * 0.4)), Size = UDim2.new(0, BW, 0, BH), BackgroundColor3 = GREEN, BorderSizePixel = 0, AutoButtonColor = false, Text = "Fast Gen", TextColor3 = C.White, Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 35 }, floatLayer)
+		corner(b, 6)
+		UIS.bind(make("UIScale", {}, b), 1.2)
+		FG.Btn = b
+		makeDrag({
+			Handles = { b }, Target = b,
+			Size = function() return Vector2.new(BW * UIS.small() * 1.2, BH * UIS.small() * 1.2) end,
+			CanDrag = function() return not FG.Locked end,
+			OnTap = function() playClick(); FG_SetArmed(not FG.Armed) end,
+		})
+	end
+
+	local FG_Row = Add("Fast Generator")
+	FG_Row:Toggle(false, function(state)
+		if state then
+			FG_Show()
+		else
+			FG_SetArmed(false)
+			if FG.Btn then FG.Btn.Visible = false end
+		end
+	end)
+	FG_Row:Button({ "Lock", "Unlock" }, function(label)
+		FG.Locked = (label == "Lock")
+	end)
+	FG_Row:Stepper({ Min = 10, Max = 80, Step = 5, Default = 30 }, function(v)
+		FG.Range = v
+	end)
+end
 
 	-- ============================================================
 	-- 6. AUTO DODGE CROUCH (logic asli)
