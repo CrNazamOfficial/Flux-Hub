@@ -1377,7 +1377,6 @@ RunTab("Survivor", function(Add, Title, AddFeature)
 	Title("Features")
 
 
--- ============================================================
 -- SILENT AIM [ TOF ] — HALLOWEEN 🎃 (UPDATED)
 -- v3: Penyempurnaan arah peluru nyata/proyektil agar langsung 
 -- mengarah ke titik prediksi sejak dilepaskan tanpa merusak pergerakan kamera.
@@ -1987,96 +1986,18 @@ do
 	-- Args Fire sekarang: (gun:Instance, direction:Vector3, step:number) -> arah ada di args[2].
 	local TOF_BoundRemote = nil
 
-	-- ===== INSTANT CHARGE =====
-	-- Dua hal yang dilakukan, keduanya murni mengatur ULANG ANGKA TUNING yang memang sudah disediakan
-	-- game itu sendiri (bukan remote/trik server), jadi tidak mengubah gameplay di luar tembakan TOF:
-	-- 1) Waktu tiap step (at) dibuat sangat kecil tapi BERURUTAN (0.001/0.002/0.003) -> sejak mulai hold,
-	--    client langsung dianggap di step terakhir (crosshair tahap akhir, step 3 dikirim ke server natural).
-	-- 2) jam dan empty SEMUA step dipaksa 0 juga -> apa pun step yang akhirnya dipakai, hasilnya tetap
-	--    sama persis seperti step paling matang (tidak pernah meletup). Jaga-jaga: kalau karena sebab
-	--    apa pun pemilihan step tidak langsung ke step 3, hasil akhirnya tetap konsisten tidak jamming.
-	-- Semua nilai asli disimpan dan dikembalikan utuh saat toggle dimatikan.
-	local IC = { Enabled = false, Backup = nil, Steps = 3, TuningOk = false }
-	local IC_AT = 0.001
-	local IC_DEF = {
-		{ casual = 0.75, jam = 0.4, empty = 0.8 },
-		{ casual = 1.8, ranked = 1.3, jam = 0.2, empty = 0.65 },
-		{ casual = 3, ranked = 2, jam = 0, empty = 0.5 },
-	}
-	local function IC_Tuning()
-		local ok, mod = pcall(function()
-			return require(ReplicatedStorage.Modules.Items.TwistOfFate.TwistoffateTuning)
-		end)
-		if ok and type(mod) == "table" and type(mod.STEPS) == "table" and #mod.STEPS > 0 then return mod end
-		return nil
-	end
-	local function IC_Apply(on)
-		local mod = IC_Tuning()
-		if not mod then
-			IC.TuningOk = false
-			return false
-		end
-		IC.Steps = #mod.STEPS
-		if on then
-			IC.TuningOk = true
-			if not IC.Backup then
-				IC.Backup = {}
-				for i, s in ipairs(mod.STEPS) do
-					local casual, ranked, jam, empty = s.casual, s.ranked, s.jam, s.empty
-					-- nilai sudah pernah diubah (script dimuat ulang): pakai default game
-					if IC_DEF[i] and (type(casual) ~= "number" or casual < 0.5) then
-						casual, ranked, jam, empty = IC_DEF[i].casual, IC_DEF[i].ranked, IC_DEF[i].jam, IC_DEF[i].empty
-					end
-					IC.Backup[i] = { casual = casual, ranked = ranked, jam = jam, empty = empty }
-				end
-			end
-			for i, s in ipairs(mod.STEPS) do
-				local at = IC_AT * i
-				s.at = at
-				s.casual = at
-				if s.ranked ~= nil then s.ranked = at end
-				s.jam = 0
-				s.empty = 0
-			end
-		else
-			IC.TuningOk = false
-			if IC.Backup then
-				local ranked = ReplicatedStorage:GetAttribute("RankedMode") == true
-				for i, s in ipairs(mod.STEPS) do
-					local b = IC.Backup[i]
-					if b then
-						s.casual = b.casual
-						s.ranked = b.ranked
-						s.jam = b.jam
-						s.empty = b.empty
-						s.at = (ranked and b.ranked) or b.casual
-					end
-				end
-				IC.Backup = nil
-			end
-		end
-		return true
-	end
-
 	local function TOF_Handler(args, self)
 		if SHARED.gen ~= MY_GEN then return nil end
-		local changed = false
-		if IC.Enabled and not IC.TuningOk and type(args[3]) == "number" and args[3] < IC.Steps then
-			args[3] = IC.Steps
-			changed = true
+		if not AUTO_AIM_ENABLED then return nil end
+		if typeof(args[2]) ~= "Vector3" then return nil end
+		local fn = SHARED.aim
+		if not fn then return nil end
+		local okAim, newDir = pcall(fn)
+		if okAim and typeof(newDir) == "Vector3" then
+			args[2] = newDir
+			return args
 		end
-		if AUTO_AIM_ENABLED and typeof(args[2]) == "Vector3" then
-			local fn = SHARED.aim
-			if fn then
-				local okAim, newDir = pcall(fn)
-				if okAim and typeof(newDir) == "Vector3" then
-					args[2] = newDir
-					changed = true
-				end
-			end
-		end
-		if changed then return args end
-		return nil -- tidak ada yang diubah: tembakan asli lewat apa adanya, TIDAK diblok
+		return nil -- gagal prediksi: tembakan asli tetap lewat, TIDAK diblok
 	end
 
 	local function TOF_Unbind()
@@ -2106,7 +2027,6 @@ do
 			if f ~= SHARED.remote then SHARED.remote = f end
 			TOF_Bind(f)
 			beat = beat + 1
-			if IC.Enabled and beat % 4 == 0 then pcall(IC_Apply, true) end
 			task.wait(0.25)
 		end
 		TOF_Unbind()
@@ -2257,25 +2177,10 @@ do
 		end
 	end)
 
-	TOF_Row:Check("Instant Charge", false, function(state)
-		IC.Enabled = state
-		local ok = IC_Apply(state)
-		if state and not ok then
-			showNotif("Instant Charge", "Module TOF tidak ditemukan (arg step tetap dipaksa)", ICONS.Logo)
-		end
-	end)
-	pcall(function()
-		gui.Destroying:Connect(function()
-			IC.Enabled = false
-			IC_Apply(false)
-		end)
-	end)
-
 	if not hookOk then
 		warn("[Silent Aim TOF] hookmetamethod tidak tersedia, silent aim tidak bisa jalan")
 	end
 end
-
 
 -- ============================================================
 -- 7. AUTO PARRY (Full Code: Fast-Track Priority & Anti-Layer Conflict)
@@ -7353,13 +7258,50 @@ local function CD_Speed()
 	return 3.2 * (1.4 ^ (CD.Level - 1))
 end
 local function CD_Unbind()
-	CD.Bound = false
+	if CD.Bound then
+		pcall(function() RunService:UnbindFromRenderStep(CD_NAME) end)
+		CD.Bound = false
+	end
+	CD.S1 = nil
+	CD.S2 = nil
 end
 local function CD_Frame(dt)
-	-- tidak melakukan apa-apa: kamera 100% milik Roblox
+	if ROLE_KILLER then CD.S1 = nil; CD.S2 = nil; return end -- otomatis tidak aktif saat Killer
+	local cam = workspace.CurrentCamera
+	local char = Players.LocalPlayer.Character
+	if not cam or not char then CD.S1 = nil; CD.S2 = nil; return end
+	local truePos = cam.CFrame.Position
+	if CD.Char ~= char or not CD.S1 or (CD.S2 - truePos).Magnitude > 25 then
+		CD.Char = char
+		CD.S1 = truePos
+		CD.S2 = truePos
+		return
+	end
+	local a = 1 - math.exp(-math.min(dt, 0.05) * CD_Speed())
+	CD.S1 = CD.S1 + (truePos - CD.S1) * a
+	CD.S2 = CD.S2 + (CD.S1 - CD.S2) * a
+	local lag = CD.S2 - truePos
+	local m = lag.Magnitude
+	if m < 0.01 then
+		CD.S1 = truePos
+		CD.S2 = truePos
+		return
+	end
+	if m > 6 then
+		lag = lag * (6 / m)
+		CD.S2 = truePos + lag
+	end
+	-- posisi digeser ke "masa lalu" (lag), rotasi tidak diubah; cam.Focus TIDAK disentuh sama sekali
+	cam.CFrame = cam.CFrame + lag
 end
 local function CD_Bind()
-	CD.Bound = false -- tidak pernah benar-benar bind ke RenderStep
+	CD_Unbind()
+	local ok = pcall(function()
+		RunService:BindToRenderStep(CD_NAME, Enum.RenderPriority.Camera.Value + 1, function(dt)
+			pcall(CD_Frame, dt)
+		end)
+	end)
+	CD.Bound = ok
 end
 local CD_Row = Add("Camera DBD")
 local CD_Toggle = CD_Row:Toggle(false, function(state)
@@ -9824,30 +9766,79 @@ PK_Row:Toggle(false, function(state)
 	end
 end)
 
-
-	-- ============================================================
 	-- 12. WORLD SETTING (Full Bright + No Fog + FPS Boost, terrain tidak disentuh)
 	-- ============================================================
-local MHD = { Enabled = false, Conns = {}, Busy = false, Acc = 0, Objs = {} }
+local MHD = { Enabled = false, Conns = {}, Busy = false, Acc = 0, Objs = {}, Preset = "Subuh" }
 local MHD_L = game:GetService("Lighting")
-local MHD_PROPS = {
-	ClockTime = 6.2, Brightness = 2.6, ExposureCompensation = 0.3,
-	Ambient = Color3.fromRGB(105, 98, 108), OutdoorAmbient = Color3.fromRGB(150, 138, 140),
-	ColorShift_Top = Color3.fromRGB(255, 210, 165), ColorShift_Bottom = Color3.fromRGB(120, 140, 185),
-	EnvironmentDiffuseScale = 0.7, EnvironmentSpecularScale = 0.5,
-	GlobalShadows = true, ShadowSoftness = 0.3, FogStart = 0, FogEnd = 100000,
-}
+-- Skybox dibagi bersama antar suasana (tidak mempengaruhi performa, cuma dipasang sekali)
 local MHD_SKY = { CelestialBodiesShown = true, StarCount = 0, SunAngularSize = 14, MoonAngularSize = 0 }
 for f, n in pairs({ SkyboxBk = "bk", SkyboxDn = "dn", SkyboxFt = "ft", SkyboxLf = "lf", SkyboxRt = "rt", SkyboxUp = "up" }) do
 	MHD_SKY[f] = "rbxasset://textures/sky/sky512_" .. n .. ".tex"
 end
-local MHD_SPEC = {
-	{ "Atmosphere", "FluxHD_Atmo", { Density = 0.32, Offset = 0.28, Color = Color3.fromRGB(252, 224, 196), Decay = Color3.fromRGB(255, 190, 150), Glare = 0.2, Haze = 1.4 } },
-	{ "Sky", "FluxHD_Sky", MHD_SKY },
-	{ "BloomEffect", "FluxHD_Bloom", { Enabled = true, Intensity = 0.4, Size = 30, Threshold = 0.95 } },
-	{ "ColorCorrectionEffect", "FluxHD_Color", { Enabled = true, Brightness = 0.02, Contrast = 0.2, Saturation = 0.2, TintColor = Color3.fromRGB(255, 240, 225) } },
-	{ "SunRaysEffect", "FluxHD_Rays", { Enabled = true, Intensity = 0.14, Spread = 0.7 } },
+-- 3 suasana pilihan. Jumlah & jenis objek SAMA PERSIS tiap suasana (Atmosphere/Sky/Bloom/ColorCorrection/
+-- SunRays) -> beban render identik, yang beda cuma angka warna/kecerahannya saja.
+local MHD_PRESETS = {
+	["Subuh"] = {
+		PROPS = {
+			ClockTime = 6.2, Brightness = 2.6, ExposureCompensation = 0.3,
+			Ambient = Color3.fromRGB(105, 98, 108), OutdoorAmbient = Color3.fromRGB(150, 138, 140),
+			ColorShift_Top = Color3.fromRGB(255, 210, 165), ColorShift_Bottom = Color3.fromRGB(120, 140, 185),
+			EnvironmentDiffuseScale = 0.7, EnvironmentSpecularScale = 0.5,
+			GlobalShadows = true, ShadowSoftness = 0.3, FogStart = 0, FogEnd = 100000,
+		},
+		Atmo = { Density = 0.32, Offset = 0.28, Color = Color3.fromRGB(252, 224, 196), Decay = Color3.fromRGB(255, 190, 150), Glare = 0.2, Haze = 1.4 },
+		Bloom = { Enabled = true, Intensity = 0.4, Size = 30, Threshold = 0.95 },
+		Color = { Enabled = true, Brightness = 0.02, Contrast = 0.2, Saturation = 0.2, TintColor = Color3.fromRGB(255, 240, 225) },
+		Rays = { Enabled = true, Intensity = 0.14, Spread = 0.7 },
+	},
+	["Siang"] = {
+		PROPS = {
+			ClockTime = 12, Brightness = 3, ExposureCompensation = 0.15,
+			Ambient = Color3.fromRGB(140, 140, 145), OutdoorAmbient = Color3.fromRGB(190, 195, 200),
+			ColorShift_Top = Color3.fromRGB(255, 255, 255), ColorShift_Bottom = Color3.fromRGB(200, 210, 225),
+			EnvironmentDiffuseScale = 0.6, EnvironmentSpecularScale = 0.45,
+			GlobalShadows = true, ShadowSoftness = 0.2, FogStart = 0, FogEnd = 100000,
+		},
+		Atmo = { Density = 0.24, Offset = 0.25, Color = Color3.fromRGB(235, 240, 245), Decay = Color3.fromRGB(200, 215, 230), Glare = 0.1, Haze = 0.9 },
+		Bloom = { Enabled = true, Intensity = 0.25, Size = 24, Threshold = 1 },
+		Color = { Enabled = true, Brightness = 0.04, Contrast = 0.15, Saturation = 0.1, TintColor = Color3.fromRGB(255, 255, 255) },
+		Rays = { Enabled = true, Intensity = 0.08, Spread = 0.6 },
+	},
+	["Sore"] = {
+		PROPS = {
+			ClockTime = 17.5, Brightness = 2.4, ExposureCompensation = 0.25,
+			Ambient = Color3.fromRGB(120, 100, 100), OutdoorAmbient = Color3.fromRGB(200, 150, 130),
+			ColorShift_Top = Color3.fromRGB(255, 170, 120), ColorShift_Bottom = Color3.fromRGB(150, 90, 120),
+			EnvironmentDiffuseScale = 0.65, EnvironmentSpecularScale = 0.5,
+			GlobalShadows = true, ShadowSoftness = 0.35, FogStart = 0, FogEnd = 100000,
+		},
+		Atmo = { Density = 0.36, Offset = 0.3, Color = Color3.fromRGB(255, 190, 150), Decay = Color3.fromRGB(255, 130, 90), Glare = 0.3, Haze = 1.6 },
+		Bloom = { Enabled = true, Intensity = 0.5, Size = 34, Threshold = 0.9 },
+		Color = { Enabled = true, Brightness = 0.03, Contrast = 0.22, Saturation = 0.25, TintColor = Color3.fromRGB(255, 210, 180) },
+		Rays = { Enabled = true, Intensity = 0.2, Spread = 0.8 },
+	},
 }
+local MHD_PRESET_NAMES = { "Subuh (Pagi)", "Siang (Terang)", "Sore (Sunset)" }
+local MHD_PRESET_KEY = { ["Subuh (Pagi)"] = "Subuh", ["Siang (Terang)"] = "Siang", ["Sore (Sunset)"] = "Sore" }
+-- daftar nama properti dipakai untuk pasang listener GetPropertyChangedSignal; sama di semua preset
+local MHD_PROP_KEYS = {
+	"ClockTime", "Brightness", "ExposureCompensation", "Ambient", "OutdoorAmbient",
+	"ColorShift_Top", "ColorShift_Bottom", "EnvironmentDiffuseScale", "EnvironmentSpecularScale",
+	"GlobalShadows", "ShadowSoftness", "FogStart", "FogEnd",
+}
+local function MHD_Cur()
+	return MHD_PRESETS[MHD.Preset] or MHD_PRESETS.Subuh
+end
+local function MHD_Spec()
+	local p = MHD_Cur()
+	return {
+		{ "Atmosphere", "FluxHD_Atmo", p.Atmo },
+		{ "Sky", "FluxHD_Sky", MHD_SKY },
+		{ "BloomEffect", "FluxHD_Bloom", p.Bloom },
+		{ "ColorCorrectionEffect", "FluxHD_Color", p.Color },
+		{ "SunRaysEffect", "FluxHD_Rays", p.Rays },
+	}
+end
 local function MHD_Same(a, b)
 	if type(a) == "number" and type(b) == "number" then return math.abs(a - b) < 0.001 end
 	return a == b
@@ -9868,7 +9859,7 @@ local function MHD_Apply()
 		for _, c in ipairs(MHD_L:GetChildren()) do
 			if MHD_Foreign(c) then c:Destroy() end
 		end
-		for _, s in ipairs(MHD_SPEC) do
+		for _, s in ipairs(MHD_Spec()) do
 			local o = MHD.Objs[s[2]]
 			if not o or o.Parent ~= MHD_L then
 				o = MHD_L:FindFirstChild(s[2])
@@ -9882,7 +9873,7 @@ local function MHD_Apply()
 			end
 			MHD_Set(o, s[3])
 		end
-		MHD_Set(MHD_L, MHD_PROPS)
+		MHD_Set(MHD_L, MHD_Cur().PROPS)
 		local t = workspace:FindFirstChildOfClass("Terrain")
 		local cl = t and t:FindFirstChildOfClass("Clouds")
 		if cl and cl.Enabled then cl.Enabled = false end
@@ -9890,7 +9881,7 @@ local function MHD_Apply()
 	MHD.Busy = false
 end
 local MHD_Row = Add("Map HD")
-MHD_Row:Toggle(false, function(state)
+local MHD_Toggle = MHD_Row:Toggle(false, function(state)
 	MHD.Enabled = state
 	for _, c in ipairs(MHD.Conns) do pcall(function() c:Disconnect() end) end
 	MHD.Conns = {}
@@ -9902,7 +9893,7 @@ MHD_Row:Toggle(false, function(state)
 	table.insert(MHD.Conns, MHD_L.ChildRemoved:Connect(function(c)
 		if string.sub(c.Name, 1, 7) == "FluxHD_" then task.defer(MHD_Apply) end
 	end))
-	for p in pairs(MHD_PROPS) do
+	for _, p in ipairs(MHD_PROP_KEYS) do
 		local ok, sig = pcall(function() return MHD_L:GetPropertyChangedSignal(p) end)
 		if ok and sig then table.insert(MHD.Conns, sig:Connect(function() task.defer(MHD_Apply) end)) end
 	end
@@ -9918,9 +9909,10 @@ MHD_Row:Toggle(false, function(state)
 		end
 	end)
 end)
-
-
-end)
+MHD_Toggle.Extras = { MHD_Row:Dropdown(MHD_PRESET_NAMES, "Subuh (Pagi)", function(v)
+	MHD.Preset = MHD_PRESET_KEY[v] or "Subuh"
+	if MHD.Enabled then pcall(MHD_Apply) end
+end) }
 
 -- RUN TAB PANEL
 
