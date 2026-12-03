@@ -9912,7 +9912,8 @@ end)
 MHD_Toggle.Extras = { MHD_Row:Dropdown(MHD_PRESET_NAMES, "Subuh (Pagi)", function(v)
 	MHD.Preset = MHD_PRESET_KEY[v] or "Subuh"
 	if MHD.Enabled then pcall(MHD_Apply) end
-end) }
+end)
+end)
 
 -- RUN TAB PANEL
 
