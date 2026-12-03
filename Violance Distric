@@ -3118,8 +3118,11 @@ local AST_Toggle = AST_RefRow:Toggle(false, function(state)
 end)
 AST_RefRow:Dropdown({ "NORMAL", "INSTANT" }, "INSTANT", function(v) AST.Mode = v end)
 
+
+-- fast gene
+
 do
-	local FG = { Armed = false, Locked = false, Range = 30, Btn = nil, Tok = 0 }
+	local FG = { Armed = false, Locked = false, Boost = 2, All = false, Btn = nil, Tok = 0, Point = nil, Last = nil, Idx = 3 }
 	local LP = Players.LocalPlayer
 	local GREEN, RED = Color3.fromRGB(46, 160, 67), Color3.fromRGB(205, 50, 50)
 	local BW, BH = 100, 28
@@ -3129,13 +3132,7 @@ do
 		r = r and r:FindFirstChild("Generator")
 		return r and r:FindFirstChild(n)
 	end
-	local function FG_Guid()
-		return string.lower(HttpService:GenerateGUID(false))
-	end
-	local function FG_Prog(g)
-		local v = g:GetAttribute("RepairProgress") or g:GetAttribute("ProgressRepair") or g:GetAttribute("Progress")
-		return type(v) == "number" and v or 0
-	end
+	local function FG_Guid() return string.lower(HttpService:GenerateGUID(false)) end
 	local function FG_Points(g)
 		local t = {}
 		for _, c in ipairs(g:GetChildren()) do
@@ -3143,78 +3140,91 @@ do
 		end
 		return t
 	end
-	local function FG_Nearest(root)
-		local map = workspace:FindFirstChild("Map")
-		local gens = map and map:FindFirstChild("Generators")
-		if not gens then return nil end
-		local best, bd = nil, FG.Range
-		for _, g in ipairs(gens:GetChildren()) do
-			if FG_Prog(g) < 100 then
-				local ok, pos = pcall(function() return g:GetPivot().Position end)
-				if ok then
-					local d = (pos - root.Position).Magnitude
-					if d < bd then best, bd = g, d end
-				end
-			end
-		end
-		return best
+	local function FG_Prog(g)
+		local v = g:GetAttribute("RepairProgress") or g:GetAttribute("ProgressRepair") or g:GetAttribute("Progress")
+		return type(v) == "number" and v or 0
 	end
-	local function FG_Stop(g)
-		local ev, ch = FG_Remote("RepairEvent"), LP.Character
-		if not (ev and ch and g) then return end
-		for _, pt in ipairs(FG_Points(g)) do
-			pcall(function() ev:FireServer(pt, false, nil, FG_Guid(), ch) end)
-		end
+	local function FG_Repairing(ch)
+		local io = ch and ch:FindFirstChild("CheckInterractable")
+		return io ~= nil and io:GetAttribute("isRepairing") == true
 	end
-	local function FG_Run(my)
-		local last, startP, t0, reported = nil, 0, 0, false
-		while FG.Armed and FG.Tok == my do
-			local ch = LP.Character
-			local root = ch and ch:FindFirstChild("HumanoidRootPart")
-			local ev = FG_Remote("RepairEvent")
-			if root and ev and not ROLE_KILLER then
-				local g = FG_Nearest(root)
-				if g ~= last then
-					if last then FG_Stop(last) end
-					last = g
-					if g then startP = FG_Prog(g); t0 = os.clock(); reported = false end
-				end
-				if g then
-					for _, pt in ipairs(FG_Points(g)) do
-						pcall(function() ev:FireServer(pt, true, nil, FG_Guid(), ch) end)
-					end
-					if not reported and os.clock() - t0 >= 4 then
-						reported = true
-						pcall(showNotif, "Fast Generator", string.format("Progress +%.1f", FG_Prog(g) - startP), ICONS.Logo, 2)
-					end
-				end
-			end
-			task.wait(0.1)
+
+	local function FG_OnRepair(args)
+		if typeof(args[1]) == "Instance" then
+			if args[2] == true then FG.Point = args[1] elseif args[2] == false then FG.Point = nil end
 		end
-		if last then FG_Stop(last) end
+		return nil
+	end
+	local function FG_OnResult(args)
+		local l = FG.Last
+		if l and type(args[5]) == "string" then
+			if args[5] == l[3] then FG.Idx = 3 elseif args[5] == l[5] then FG.Idx = 5 end
+		end
+		return nil
 	end
 
 	task.spawn(function()
-		local conn, cur
+		local boundA, boundB, conn, curE
 		while gui.Parent do
-			local ev = FG_Remote("SkillCheckEvent")
-			if ev and ev ~= cur then
-				cur = ev
+			local a, b, e = FG_Remote("RepairEvent"), FG_Remote("SkillCheckResultEvent"), FG_Remote("SkillCheckEvent")
+			if a ~= boundA then
+				if boundA then UnregisterHookHandler(boundA) end
+				boundA = a
+				if a then RegisterHookHandler(a, FG_OnRepair) end
+			end
+			if b ~= boundB then
+				if boundB then UnregisterHookHandler(boundB) end
+				boundB = b
+				if b then RegisterHookHandler(b, FG_OnResult) end
+			end
+			if e and e ~= curE then
+				curE = e
 				if conn then conn:Disconnect() end
-				conn = ev.OnClientEvent:Connect(function(gen, pt, tok)
+				conn = e.OnClientEvent:Connect(function(...)
+					local args = table.pack(...)
+					FG.Last = args
 					if not FG.Armed then return end
+					local gen, pt = args[1], args[2]
 					local res, ch = FG_Remote("SkillCheckResultEvent"), LP.Character
-					if res and ch and gen and pt then
-						pcall(function()
-							res:FireServer("neutral", 0, gen, pt, type(tok) == "string" and tok or FG_Guid(), ch)
-						end)
+					local tok = args[FG.Idx]
+					if res and ch and typeof(gen) == "Instance" and typeof(pt) == "Instance" and type(tok) == "string" then
+						local real = gen:FindFirstChild(pt.Name) or pt
+						pcall(function() res:FireServer("neutral", 0, gen, real, tok, ch) end)
 					end
 				end)
 			end
 			task.wait(1)
 		end
 		if conn then conn:Disconnect() end
+		if boundA then UnregisterHookHandler(boundA) end
+		if boundB then UnregisterHookHandler(boundB) end
 	end)
+
+	local function FG_Run(my)
+		local t0, startP, gen0, reported = nil, 0, nil, false
+		while FG.Armed and FG.Tok == my do
+			local ch = LP.Character
+			local ev = FG_Remote("RepairEvent")
+			local pt = FG.Point
+			if ch and ev and pt and pt.Parent and not ROLE_KILLER and FG_Repairing(ch) then
+				local gen = pt.Parent
+				if gen ~= gen0 then gen0 = gen; t0 = os.clock(); startP = FG_Prog(gen); reported = false end
+				local list = FG.All and FG_Points(gen) or { pt }
+				for _ = 1, FG.Boost do
+					for _, p in ipairs(list) do
+						pcall(function() ev:FireServer(p, true, nil, FG_Guid(), ch) end)
+					end
+				end
+				if not reported and os.clock() - t0 >= 4 then
+					reported = true
+					pcall(showNotif, "Fast Generator", string.format("4 detik: +%.1f", FG_Prog(gen) - startP), ICONS.Logo, 2.5)
+				end
+			else
+				gen0 = nil
+			end
+			task.wait(0.1)
+		end
+	end
 
 	local function FG_Paint()
 		if FG.Btn then FG.Btn.BackgroundColor3 = FG.Armed and RED or GREEN end
@@ -3224,10 +3234,7 @@ do
 		FG.Armed = v
 		FG.Tok = FG.Tok + 1
 		FG_Paint()
-		if v then
-			local my = FG.Tok
-			task.spawn(FG_Run, my)
-		end
+		if v then task.spawn(FG_Run, FG.Tok) end
 	end
 	local function FG_Show()
 		if FG.Btn then FG.Btn.Visible = true; FG_Paint(); return end
@@ -3246,19 +3253,14 @@ do
 
 	local FG_Row = Add("Fast Generator")
 	FG_Row:Toggle(false, function(state)
-		if state then
-			FG_Show()
-		else
+		if state then FG_Show() else
 			FG_SetArmed(false)
 			if FG.Btn then FG.Btn.Visible = false end
 		end
 	end)
-	FG_Row:Button({ "Lock", "Unlock" }, function(label)
-		FG.Locked = (label == "Lock")
-	end)
-	FG_Row:Stepper({ Min = 10, Max = 80, Step = 5, Default = 30 }, function(v)
-		FG.Range = v
-	end)
+	FG_Row:Button({ "Lock", "Unlock" }, function(label) FG.Locked = (label == "Lock") end)
+	FG_Row:Stepper({ Min = 1, Max = 10, Step = 1, Default = 2 }, function(v) FG.Boost = v end)
+	FG_Row:Check("Semua Point", false, function(v) FG.All = v end)
 end
 
 	-- ============================================================
