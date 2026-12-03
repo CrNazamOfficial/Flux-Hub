@@ -1980,24 +1980,29 @@ do
 
 	SHARED.aim = SilentDirection
 
-	-- FIX: HookRegistry mencocokkan handler berdasarkan INSTANCE remote (Handlers[self]).
-	-- Dulu didaftarkan dengan key string "__AimLockSpear__" sehingga tidak pernah kepanggil.
-	-- Sekarang didaftarkan ke remote Fire asli, dan otomatis rebind kalau remote berganti.
-	-- Args Fire sekarang: (gun:Instance, direction:Vector3, step:number) -> arah ada di args[2].
 	local TOF_BoundRemote = nil
+	local INSTANT_ENABLED = false
+	local INSTANT_STEP = 3
 
 	local function TOF_Handler(args, self)
 		if SHARED.gen ~= MY_GEN then return nil end
-		if not AUTO_AIM_ENABLED then return nil end
-		if typeof(args[2]) ~= "Vector3" then return nil end
-		local fn = SHARED.aim
-		if not fn then return nil end
-		local okAim, newDir = pcall(fn)
-		if okAim and typeof(newDir) == "Vector3" then
-			args[2] = newDir
-			return args
+		local changed = false
+		if INSTANT_ENABLED and type(args[3]) == "number" then
+			args[3] = INSTANT_STEP
+			changed = true
 		end
-		return nil -- gagal prediksi: tembakan asli tetap lewat, TIDAK diblok
+		if AUTO_AIM_ENABLED and typeof(args[2]) == "Vector3" then
+			local fn = SHARED.aim
+			if fn then
+				local okAim, newDir = pcall(fn)
+				if okAim and typeof(newDir) == "Vector3" then
+					args[2] = newDir
+					changed = true
+				end
+			end
+		end
+		if changed then return args end
+		return nil
 	end
 
 	local function TOF_Unbind()
@@ -2021,12 +2026,10 @@ do
 	TOF_Bind(SHARED.remote)
 
 	task.spawn(function()
-		local beat = 0
 		while SHARED.gen == MY_GEN do
 			local f = ResolveFire()
 			if f ~= SHARED.remote then SHARED.remote = f end
 			TOF_Bind(f)
-			beat = beat + 1
 			task.wait(0.25)
 		end
 		TOF_Unbind()
@@ -2175,6 +2178,117 @@ do
 				break
 			end
 		end
+	end)
+
+	local INS = { Tuning = nil, At = { 0.01, 0.02, 0.03 }, Armed = false, Gun = nil, Remote = nil, Sending = false }
+	local function INS_GetTuning()
+		if INS.Tuning then return INS.Tuning end
+		local ok, m = pcall(function()
+			return require(ReplicatedStorage.Modules.Items.TwistOfFate.TwistoffateTuning)
+		end)
+		if ok and type(m) == "table" and type(m.STEPS) == "table" then INS.Tuning = m end
+		return INS.Tuning
+	end
+	local function INS_Apply(on)
+		local t = INS_GetTuning()
+		if not t then return false end
+		local ranked = ReplicatedStorage:GetAttribute("RankedMode") == true
+		for i, s in ipairs(t.STEPS) do
+			if on then
+				s.at = INS.At[i] or 0.03
+			else
+				s.at = (ranked and s.ranked) or s.casual
+			end
+		end
+		return true
+	end
+	local function INS_Remote()
+		local r = ReplicatedStorage:FindFirstChild("Remotes")
+		r = r and r:FindFirstChild("Items")
+		r = r and r:FindFirstChild(TOOL_NAME)
+		return r and r:FindFirstChild("AimHold")
+	end
+	local function INS_Gun()
+		local char = PLAYER.Character
+		local tool = char and char:FindFirstChild(TOOL_NAME)
+		local arm = tool and tool:FindFirstChild("Right Arm")
+		return arm and arm:FindFirstChild("gun")
+	end
+	local function INS_Send(gun, state)
+		local r = INS_Remote()
+		if not (r and gun and gun.Parent) then return false end
+		INS.Sending = true
+		local ok = pcall(function() r:FireServer(gun, state) end)
+		INS.Sending = false
+		return ok
+	end
+	local function INS_Disarm()
+		if not INS.Armed then return end
+		INS.Armed = false
+		local g = INS.Gun
+		INS.Gun = nil
+		INS_Send(g, false)
+	end
+	local function INS_AimHandler(args, self)
+		if SHARED.gen ~= MY_GEN or INS.Sending then return nil end
+		if INS.Armed and type(args[2]) == "boolean" then return false end
+		return nil
+	end
+	local function INS_Busy(char)
+		if not char then return true end
+		if PLAYER:GetAttribute("IsDead") then return true end
+		if char:GetAttribute("Trapped") or char:GetAttribute("IsCarried") or char:GetAttribute("IsHooked") then return true end
+		if char:GetAttribute("Aiming") == true and not INS.Armed then return true end
+		return false
+	end
+	pcall(function()
+		ReplicatedStorage:GetAttributeChangedSignal("RankedMode"):Connect(function()
+			task.defer(function()
+				if INSTANT_ENABLED and SHARED.gen == MY_GEN then INS_Apply(true) end
+			end)
+		end)
+	end)
+	task.spawn(function()
+		while SHARED.gen == MY_GEN and gui.Parent do
+			task.wait(0.25)
+			local r = INS_Remote()
+			if r ~= INS.Remote then
+				if INS.Remote then UnregisterHookHandler(INS.Remote) end
+				INS.Remote = r
+				if r then RegisterHookHandler(r, INS_AimHandler) end
+			end
+			local gun = nil
+			if INSTANT_ENABLED and not ROLE_KILLER and not INS_Busy(PLAYER.Character) then
+				gun = INS_Gun()
+			end
+			if gun then
+				if INS.Armed and INS.Gun ~= gun then INS_Disarm() end
+				if not INS.Armed then
+					if INS_Send(gun, true) then
+						INS.Armed = true
+						INS.Gun = gun
+					end
+				end
+			else
+				INS_Disarm()
+			end
+		end
+		INS_Disarm()
+		if INS.Remote then UnregisterHookHandler(INS.Remote) end
+	end)
+	local INS_Row = Add("Instant Crosshair")
+	INS_Row:Toggle(false, function(state)
+		INSTANT_ENABLED = state
+		if not INS_Apply(state) then
+			INSTANT_ENABLED = false
+			pcall(showNotif, "Instant Crosshair", "Module tuning tidak ketemu", ICONS.Logo, 1.6)
+		end
+		if not INSTANT_ENABLED then INS_Disarm() end
+	end)
+	task.spawn(function()
+		while SHARED.gen == MY_GEN and gui.Parent do task.wait(1) end
+		INSTANT_ENABLED = false
+		pcall(INS_Apply, false)
 	end)
 
 	if not hookOk then
@@ -9770,13 +9884,10 @@ end)
 	-- ============================================================
 local MHD = { Enabled = false, Conns = {}, Busy = false, Acc = 0, Objs = {}, Preset = "Subuh" }
 local MHD_L = game:GetService("Lighting")
--- Skybox dibagi bersama antar suasana (tidak mempengaruhi performa, cuma dipasang sekali)
 local MHD_SKY = { CelestialBodiesShown = true, StarCount = 0, SunAngularSize = 14, MoonAngularSize = 0 }
 for f, n in pairs({ SkyboxBk = "bk", SkyboxDn = "dn", SkyboxFt = "ft", SkyboxLf = "lf", SkyboxRt = "rt", SkyboxUp = "up" }) do
 	MHD_SKY[f] = "rbxasset://textures/sky/sky512_" .. n .. ".tex"
 end
--- 3 suasana pilihan. Jumlah & jenis objek SAMA PERSIS tiap suasana (Atmosphere/Sky/Bloom/ColorCorrection/
--- SunRays) -> beban render identik, yang beda cuma angka warna/kecerahannya saja.
 local MHD_PRESETS = {
 	["Subuh"] = {
 		PROPS = {
@@ -9820,7 +9931,6 @@ local MHD_PRESETS = {
 }
 local MHD_PRESET_NAMES = { "Subuh (Pagi)", "Siang (Terang)", "Sore (Sunset)" }
 local MHD_PRESET_KEY = { ["Subuh (Pagi)"] = "Subuh", ["Siang (Terang)"] = "Siang", ["Sore (Sunset)"] = "Sore" }
--- daftar nama properti dipakai untuk pasang listener GetPropertyChangedSignal; sama di semua preset
 local MHD_PROP_KEYS = {
 	"ClockTime", "Brightness", "ExposureCompensation", "Ambient", "OutdoorAmbient",
 	"ColorShift_Top", "ColorShift_Bottom", "EnvironmentDiffuseScale", "EnvironmentSpecularScale",
@@ -9912,7 +10022,7 @@ end)
 MHD_Toggle.Extras = { MHD_Row:Dropdown(MHD_PRESET_NAMES, "Subuh (Pagi)", function(v)
 	MHD.Preset = MHD_PRESET_KEY[v] or "Subuh"
 	if MHD.Enabled then pcall(MHD_Apply) end
-end)
+end) }
 end)
 
 -- RUN TAB PANEL
