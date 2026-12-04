@@ -2324,6 +2324,7 @@ local AP_LIST = {
 	{ "79310600168078", "FrenzyAttack Jeff" },
 	{ "113255068724446", "Lungehold Hidden" },
 	{ "74968262036854", "Attack Hidden" },
+	{ "82666958311998", " Frenzy Hidden" },
 	{ "98163597193511", "Menusuk Hidden" },
 	{ "125430111937587", "Lungehold Abys" },
 	{ "101636125032002", "Attack Abys" },
@@ -2345,9 +2346,9 @@ local AP_LIST = {
 }
 
 local AP_PRIORITY_IDS = {
-	["98163597193511"] = true, -- Menusuk Hidden
-	["74968262036854"] = true, -- Attack Hidden
-	["113255068724446"] = true, -- Lungehold Hidden
+	["98163597193511"] = true,
+	["74968262036854"] = true,
+	["113255068724446"] = true,
 }
 
 local AP_RANGE_BY_ID = {
@@ -2527,30 +2528,49 @@ end
 if not AP.Conns then AP.Conns = {} end
 local function AP_Attach(kChar)
 	if not kChar or AP.Attached[kChar] then return end
-	AP.Attached[kChar] = true
-	local hum = kChar:FindFirstChild("Humanoid") or kChar:WaitForChild("Humanoid", 5)
-	if not hum then return end
-	local anim = hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5)
-	if not anim then return end
-	AP.Tracked[kChar] = anim
+	local token = {}
+	AP.Attached[kChar] = token
+	task.spawn(function()
+		local hum, anim
+		local t0 = os.clock()
+		while kChar.Parent and AP.Attached[kChar] == token and os.clock() - t0 < 30 do
+			hum = kChar:FindFirstChildOfClass("Humanoid")
+			anim = hum and hum:FindFirstChildOfClass("Animator")
+			if anim then break end
+			task.wait(0.2)
+		end
+		if AP.Attached[kChar] ~= token then return end
+		if not anim then
+			AP.Attached[kChar] = nil
+			return
+		end
+		AP.Tracked[kChar] = anim
 
-	local c1 = hum.ChildAdded:Connect(function(c)
-		if c:IsA("Animator") then AP.Attached[kChar] = nil; AP.Tracked[kChar] = nil; AP_Attach(kChar) end
+		local c1 = hum.ChildAdded:Connect(function(c)
+			if c:IsA("Animator") and AP.Attached[kChar] == token then
+				AP.Attached[kChar] = nil
+				AP.Tracked[kChar] = nil
+				AP_Attach(kChar)
+			end
+		end)
+		local c2 = kChar.AncestryChanged:Connect(function(_, p)
+			if not p and AP.Attached[kChar] == token then
+				AP.Attached[kChar] = nil
+				AP.Tracked[kChar] = nil
+			end
+		end)
+		local c3 = anim.AnimationPlayed:Connect(function(t)
+			if not AP.Cfg.AutoParry or ROLE_KILLER then return end
+			local myChar = Players.LocalPlayer.Character
+			local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+			local kHRP = kChar:FindFirstChild("HumanoidRootPart")
+			if not myHRP or not kHRP then return end
+			AP_TryTrack(kChar, t, myChar, myHRP, kHRP)
+		end)
+		table.insert(AP.Conns, c1)
+		table.insert(AP.Conns, c2)
+		table.insert(AP.Conns, c3)
 	end)
-	local c2 = kChar.AncestryChanged:Connect(function(_, p)
-		if not p then AP.Attached[kChar] = nil; AP.Tracked[kChar] = nil end
-	end)
-	local c3 = anim.AnimationPlayed:Connect(function(t)
-		if not AP.Cfg.AutoParry or ROLE_KILLER then return end
-		local myChar = Players.LocalPlayer.Character
-		local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
-		local kHRP = kChar:FindFirstChild("HumanoidRootPart")
-		if not myHRP or not kHRP then return end
-		AP_TryTrack(kChar, t, myChar, myHRP, kHRP)
-	end)
-	table.insert(AP.Conns, c1)
-	table.insert(AP.Conns, c2)
-	table.insert(AP.Conns, c3)
 end
 
 local function AP_TryAttach(p)
@@ -2576,7 +2596,7 @@ local function AP_LazySetup()
 	AP._refillToken = refillToken
 	task.spawn(function()
 		while gui.Parent and AP._refillToken == refillToken do
-			task.wait(5)
+			task.wait(2)
 			for _, p in ipairs(Players:GetPlayers()) do AP_TryAttach(p) end
 		end
 	end)
@@ -2682,6 +2702,7 @@ NP_Row:Toggle(false, function(state)
 	AP.Cfg.AutoParry = state
 	if state then
 		AP_LazySetup()
+		for _, p in ipairs(Players:GetPlayers()) do AP_TryAttach(p) end
 		if not AP._ScanConn then
 			local apF = 0
 			AP._ScanConn = RunService.RenderStepped:Connect(function()
@@ -3117,151 +3138,6 @@ local AST_Toggle = AST_RefRow:Toggle(false, function(state)
 	end
 end)
 AST_RefRow:Dropdown({ "NORMAL", "INSTANT" }, "INSTANT", function(v) AST.Mode = v end)
-
-
--- fast gene
-
-do
-	local FG = { Armed = false, Locked = false, Boost = 2, All = false, Btn = nil, Tok = 0, Point = nil, Last = nil, Idx = 3 }
-	local LP = Players.LocalPlayer
-	local GREEN, RED = Color3.fromRGB(46, 160, 67), Color3.fromRGB(205, 50, 50)
-	local BW, BH = 100, 28
-
-	local function FG_Remote(n)
-		local r = ReplicatedStorage:FindFirstChild("Remotes")
-		r = r and r:FindFirstChild("Generator")
-		return r and r:FindFirstChild(n)
-	end
-	local function FG_Guid() return string.lower(HttpService:GenerateGUID(false)) end
-	local function FG_Points(g)
-		local t = {}
-		for _, c in ipairs(g:GetChildren()) do
-			if string.find(c.Name, "GeneratorPoint", 1, true) then t[#t + 1] = c end
-		end
-		return t
-	end
-	local function FG_Prog(g)
-		local v = g:GetAttribute("RepairProgress") or g:GetAttribute("ProgressRepair") or g:GetAttribute("Progress")
-		return type(v) == "number" and v or 0
-	end
-	local function FG_Repairing(ch)
-		local io = ch and ch:FindFirstChild("CheckInterractable")
-		return io ~= nil and io:GetAttribute("isRepairing") == true
-	end
-
-	local function FG_OnRepair(args)
-		if typeof(args[1]) == "Instance" then
-			if args[2] == true then FG.Point = args[1] elseif args[2] == false then FG.Point = nil end
-		end
-		return nil
-	end
-	local function FG_OnResult(args)
-		local l = FG.Last
-		if l and type(args[5]) == "string" then
-			if args[5] == l[3] then FG.Idx = 3 elseif args[5] == l[5] then FG.Idx = 5 end
-		end
-		return nil
-	end
-
-	task.spawn(function()
-		local boundA, boundB, conn, curE
-		while gui.Parent do
-			local a, b, e = FG_Remote("RepairEvent"), FG_Remote("SkillCheckResultEvent"), FG_Remote("SkillCheckEvent")
-			if a ~= boundA then
-				if boundA then UnregisterHookHandler(boundA) end
-				boundA = a
-				if a then RegisterHookHandler(a, FG_OnRepair) end
-			end
-			if b ~= boundB then
-				if boundB then UnregisterHookHandler(boundB) end
-				boundB = b
-				if b then RegisterHookHandler(b, FG_OnResult) end
-			end
-			if e and e ~= curE then
-				curE = e
-				if conn then conn:Disconnect() end
-				conn = e.OnClientEvent:Connect(function(...)
-					local args = table.pack(...)
-					FG.Last = args
-					if not FG.Armed then return end
-					local gen, pt = args[1], args[2]
-					local res, ch = FG_Remote("SkillCheckResultEvent"), LP.Character
-					local tok = args[FG.Idx]
-					if res and ch and typeof(gen) == "Instance" and typeof(pt) == "Instance" and type(tok) == "string" then
-						local real = gen:FindFirstChild(pt.Name) or pt
-						pcall(function() res:FireServer("neutral", 0, gen, real, tok, ch) end)
-					end
-				end)
-			end
-			task.wait(1)
-		end
-		if conn then conn:Disconnect() end
-		if boundA then UnregisterHookHandler(boundA) end
-		if boundB then UnregisterHookHandler(boundB) end
-	end)
-
-	local function FG_Run(my)
-		local t0, startP, gen0, reported = nil, 0, nil, false
-		while FG.Armed and FG.Tok == my do
-			local ch = LP.Character
-			local ev = FG_Remote("RepairEvent")
-			local pt = FG.Point
-			if ch and ev and pt and pt.Parent and not ROLE_KILLER and FG_Repairing(ch) then
-				local gen = pt.Parent
-				if gen ~= gen0 then gen0 = gen; t0 = os.clock(); startP = FG_Prog(gen); reported = false end
-				local list = FG.All and FG_Points(gen) or { pt }
-				for _ = 1, FG.Boost do
-					for _, p in ipairs(list) do
-						pcall(function() ev:FireServer(p, true, nil, FG_Guid(), ch) end)
-					end
-				end
-				if not reported and os.clock() - t0 >= 4 then
-					reported = true
-					pcall(showNotif, "Fast Generator", string.format("4 detik: +%.1f", FG_Prog(gen) - startP), ICONS.Logo, 2.5)
-				end
-			else
-				gen0 = nil
-			end
-			task.wait(0.1)
-		end
-	end
-
-	local function FG_Paint()
-		if FG.Btn then FG.Btn.BackgroundColor3 = FG.Armed and RED or GREEN end
-	end
-	local function FG_SetArmed(v)
-		if FG.Armed == v then return end
-		FG.Armed = v
-		FG.Tok = FG.Tok + 1
-		FG_Paint()
-		if v then task.spawn(FG_Run, FG.Tok) end
-	end
-	local function FG_Show()
-		if FG.Btn then FG.Btn.Visible = true; FG_Paint(); return end
-		local v = viewportSize()
-		local b = make("TextButton", { Name = "Float_FastGenerator", Position = UDim2.new(0, 16, 0, math.floor(v.Y * 0.4)), Size = UDim2.new(0, BW, 0, BH), BackgroundColor3 = GREEN, BorderSizePixel = 0, AutoButtonColor = false, Text = "Fast Gen", TextColor3 = C.White, Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 35 }, floatLayer)
-		corner(b, 6)
-		UIS.bind(make("UIScale", {}, b), 1.2)
-		FG.Btn = b
-		makeDrag({
-			Handles = { b }, Target = b,
-			Size = function() return Vector2.new(BW * UIS.small() * 1.2, BH * UIS.small() * 1.2) end,
-			CanDrag = function() return not FG.Locked end,
-			OnTap = function() playClick(); FG_SetArmed(not FG.Armed) end,
-		})
-	end
-
-	local FG_Row = Add("Fast Generator")
-	FG_Row:Toggle(false, function(state)
-		if state then FG_Show() else
-			FG_SetArmed(false)
-			if FG.Btn then FG.Btn.Visible = false end
-		end
-	end)
-	FG_Row:Button({ "Lock", "Unlock" }, function(label) FG.Locked = (label == "Lock") end)
-	FG_Row:Stepper({ Min = 1, Max = 10, Step = 1, Default = 2 }, function(v) FG.Boost = v end)
-	FG_Row:Check("Semua Point", false, function(v) FG.All = v end)
-end
 
 	-- ============================================================
 	-- 6. AUTO DODGE CROUCH (logic asli)
@@ -8344,71 +8220,6 @@ SCPE_Toggle.Color = SCPE_Row:Color(SCPE.Color, function(c)
 			if o.hl and o.hl.Parent then
 				o.hl.FillColor = c
 				o.hl.OutlineColor = c
-			end
-		end)
-	end
-end)
-
-
--- ============================================================
--- 13. PUMPKIN ESP
--- ============================================================
-local PMK = {
-	Enabled = false, Keyword = "Pumpkin",
-	Color = Color3.fromRGB(255, 165, 0),
-	Tracked = {}, Conns = {}, Thread = nil,
-}
-local function PMK_AddESP(obj)
-	if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
-	for _, hl in ipairs(obj:GetChildren()) do
-		if hl:IsA("Highlight") and hl.Name == "Pumpkin_ESP" then return end
-	end
-	local hl = Instance.new("Highlight")
-	hl.Name = "Pumpkin_ESP"
-	hl.FillColor = PMK.Color
-	hl.FillTransparency = 0.60
-	hl.OutlineTransparency = 1
-	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.Parent = obj
-	PMK.Tracked[obj] = hl
-end
-local function PMK_Remove(obj)
-	if PMK.Tracked[obj] then
-		pcall(function() PMK.Tracked[obj]:Destroy() end)
-		PMK.Tracked[obj] = nil
-	end
-end
-local function PMK_ClearAll()
-	for obj, hl in pairs(PMK.Tracked) do pcall(function() hl:Destroy() end) end
-	table.clear(PMK.Tracked)
-end
-local PMK_Row = Add("Pumpkin Esp")
-local PMK_Toggle = PMK_Row:Toggle(false, function(state)
-	PMK.Enabled = state
-	if state then
-		PMK.Thread = task.spawn(function()
-			while PMK.Enabled do
-				task.wait(1)
-				if not PMK.Enabled then break end
-				for _, obj in ipairs(workspace:GetDescendants()) do
-					if string.find(obj.Name, PMK.Keyword) then PMK_AddESP(obj) end
-				end
-				for obj, hl in pairs(PMK.Tracked) do
-					if not obj or not obj.Parent then PMK_Remove(obj) end
-				end
-			end
-		end)
-	else
-		if PMK.Thread then pcall(function() task.cancel(PMK.Thread) end); PMK.Thread = nil end
-		PMK_ClearAll()
-	end
-end)
-PMK_Toggle.Color = PMK_Row:Color(PMK.Color, function(c)
-	PMK.Color = c
-	for obj, hl in pairs(PMK.Tracked) do
-		pcall(function()
-			if hl and hl.Parent then
-				hl.FillColor = c
 			end
 		end)
 	end
