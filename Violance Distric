@@ -2647,8 +2647,6 @@ local function AP_GroundDy(hrp, myChar)
 	return -(hip + hrp.Size.Y / 2) + 0.1
 end
 
--- PERF: geometri ring (trig, ukuran, rotasi) dihitung SEKALI per radius; per frame cuma geser posisi
--- lewat BulkMoveTo; raycast tanah dibatasi ~8x/detik. Dulu: 32 part x (Size+CFrame+Color+Transparency) + raycast tiap frame.
 local AP_RingCache = { range = nil, parts = nil, mx = {}, mz = {}, rot = {}, cfs = {}, dy = 0, dyAt = -10 }
 local function AP_UpdateRing(hrp, myChar, range)
 	local parts = AP_EnsureRing()
@@ -2759,8 +2757,6 @@ NP_Row:Color(Color3.fromRGB(255, 255, 255), function(c)
 		for _, seg in ipairs(AP.State.RingParts) do pcall(function() seg.Color = c end) end
 	end
 end)
-
-
 
 	-- ============================================================
 	-- 8. AUTO GENERATOR (logic asli + fix check normal/instant)
@@ -3146,11 +3142,7 @@ AST_RefRow:Dropdown({ "NORMAL", "INSTANT" }, "INSTANT", function(v) AST.Mode = v
 	local ADC_ABYSSAL = "rbxassetid://109126228335696"
 	local ADC_VIM = game:GetService("VirtualInputManager")
 	local ADC_Mobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
-	-- FIX: cara lama cuma menyimulasikan tombol (key event / klik tombol mobile), yang kadang tidak
-	-- benar-benar membuat karakter jongkok (tergantung binding/anti-cheat). Sesuai data yang dikonfirmasi
-	-- di game: ReplicatedStorage.Remotes.Chase.Runevent:FireServer(character, false) adalah remote yang
-	-- SAMA dipakai game sendiri saat menekan tombol jongkok (false = jongkok/tidak lari, true = lari lagi).
-	-- Remote ini dipakai langsung sebagai cara utama; simulasi tombol lama dipakai sebagai cadangan saja.
+
 	local function ADC_RunEvent()
 		local ok, ev = pcall(function()
 			return ReplicatedStorage:WaitForChild("Remotes", 2):WaitForChild("Chase", 2):WaitForChild("Runevent", 2)
@@ -3172,11 +3164,10 @@ AST_RefRow:Dropdown({ "NORMAL", "INSTANT" }, "INSTANT", function(v) AST.Mode = v
 		local char = Players.LocalPlayer.Character
 		local ev = char and ADC_RunEvent()
 		if ev then
-			-- down=true artinya "mau jongkok" -> kirim isRunning = false; down=false -> lari lagi (true)
 			local okFire = pcall(function() ev:FireServer(char, not down) end)
 			if okFire then return end
 		end
-		-- cadangan kalau remote tidak ditemukan / gagal
+
 		if ADC_Mobile then
 			local btn = ADC_GetCrouchBtn()
 			if btn then pcall(function() firesignal(btn.MouseButton1Click) end); return end
@@ -3231,8 +3222,6 @@ AST_RefRow:Dropdown({ "NORMAL", "INSTANT" }, "INSTANT", function(v) AST.Mode = v
 		end
 	end)
 	ADC_Toggle.Extras = { ADC_Row:Stepper({ Min = 15, Max = 35, Step = 1, Default = 25 }, function(v) ADC.Range = v end) }	
-
-
 
 	-- ============================================================
 	-- 2. SELF HEAL (logic asli)
@@ -3298,7 +3287,6 @@ AST_RefRow:Dropdown({ "NORMAL", "INSTANT" }, "INSTANT", function(v) AST.Mode = v
 			if SH._CharConn then pcall(function() SH._CharConn:Disconnect() end); SH._CharConn = nil end
 		end
 	end)
-
 
 	-- ============================================================
 	-- 3. GOD MODE (Improved: Full Absolute Protection)
@@ -9643,7 +9631,7 @@ local PK_CFG = {
 	MaxPerks = 5,
 	LineHeight = 14,
 	UpdateRate = 2,
-	UIScaleBase = 1.3, -- ukuran "sedang": auto menyesuaikan tiap resolusi lewat UIS.fit, bukan angka tetap
+	UIScaleBase = 0.8, -- ukuran "sedang": auto menyesuaikan tiap resolusi lewat UIS.fit, bukan angka tetap
 }
 local function PK_Esc(s)
 	s = tostring(s)
@@ -10041,7 +10029,7 @@ RunTab("Panel", function(Add, Title, AddFeature)
 		local b = make("TextButton", { Name = "Float_" .. name, Position = UDim2.new(0, px, 0, py), Size = UDim2.new(0, BTN_W, 0, BTN_H), BackgroundColor3 = C.Window, BackgroundTransparency = 0.1, BorderSizePixel = 0, AutoButtonColor = false, Text = name, TextColor3 = C.TextDim, Font = Enum.Font.GothamBold, TextSize = 10, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 35 }, floatLayer)
 		corner(b, 4)
 		local st = stroke(b, C.TextDim, 1.5)
-		UIS.bind(make("UIScale", {}, b), 1.2)
+		UIS.bind(make("UIScale", {}, b), 0.8)
 		make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, b)
 		floatBtns[name] = { Button = b, Stroke = st, Last = nil }
 		makeDrag({
