@@ -2297,7 +2297,7 @@ do
 end
 
 -- ============================================================
--- 7. AUTO PARRY (Full Code: Fast-Track Priority & Anti-Layer Conflict)
+-- 7. AUTO PARRY (v2: baca ID animasi saja, tanpa deteksi killer)
 -- ============================================================
 local AP = {
 	Cfg = {
@@ -2309,11 +2309,43 @@ local AP = {
 		RingColor = Color3.fromRGB(255, 255, 255),
 	},
 	State = { Cooldown = false, CooldownThread = nil, RingFolder = nil, RingParts = nil, RayParams = nil, RayChar = nil },
-	Attached = {},
-	Tracked = {},
-	LastTrigger = {},
+	Last = setmetatable({}, { __mode = "k" }),
 	Cache = { Remote = nil, Button = nil },
+	ScanConn = nil,
+	RingConn = nil,
 }
+
+-- ===== SHARED: scanner animasi semua player lain (dipakai Auto Parry + Auto Dodge) =====
+local AW = { Anim = setmetatable({}, { __mode = "k" }) }
+function AW.Animator(char)
+	local a = AW.Anim[char]
+	if a and a.Parent then return a end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	a = hum and hum:FindFirstChildOfClass("Animator")
+	AW.Anim[char] = a
+	return a
+end
+-- cb(char, hrp, animator, dist, myChar, myHRP) -> return true untuk berhenti
+function AW.Each(maxRange, cb)
+	local lp = Players.LocalPlayer
+	local myChar = lp.Character
+	local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if not myHRP then return end
+	local mp = myHRP.Position
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if pl ~= lp then
+			local ch = pl.Character
+			local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				local d = (hrp.Position - mp).Magnitude
+				if d <= maxRange then
+					local an = AW.Animator(ch)
+					if an and cb(ch, hrp, an, d, myChar, myHRP) then return end
+				end
+			end
+		end
+	end
+end
 
 local AP_LIST = {
 	{ "129626174716003", "Lungehold Jason" },
@@ -2410,6 +2442,12 @@ local function AP_GetButton()
 	return b
 end
 
+local function AP_PCClick()
+	if mouse2click then mouse2click()
+	elseif mouse2press and mouse2release then mouse2press(); mouse2release()
+	elseif MouseButton2Click then MouseButton2Click() end
+end
+
 local function AP_ExecuteParry()
 	pcall(function()
 		local pr = AP_GetRemote()
@@ -2424,14 +2462,10 @@ local function AP_ExecuteParry()
 			elseif getconnections then
 				for _, x in ipairs(getconnections(b.MouseButton1Down)) do pcall(function() x:Fire() end) end
 			else
-				if mouse2click then mouse2click()
-				elseif mouse2press and mouse2release then mouse2press(); mouse2release()
-				elseif MouseButton2Click then MouseButton2Click() end
+				AP_PCClick()
 			end
 		else
-			if mouse2click then mouse2click()
-			elseif mouse2press and mouse2release then mouse2press(); mouse2release()
-			elseif MouseButton2Click then MouseButton2Click() end
+			AP_PCClick()
 		end
 	end)
 end
@@ -2451,27 +2485,27 @@ task.spawn(function()
 	end
 end)
 
-local function AP_IsKiller(p)
-	return p and p.Team and p.Team.Name == "Killer"
-end
-
+-- ===== CEK TEMBOK =====
 local AP_BlockParams = RaycastParams.new()
 AP_BlockParams.FilterType = Enum.RaycastFilterType.Exclude
 AP_BlockParams.RespectCanCollide = true
-local AP_BLOCK_HEIGHTS = { -2.5, 0, 2 }
+local AP_BLOCK_HEIGHTS = { 0, 2 }
 
 local function AP_IsBlocked(kChar, myChar, kHRP, myHRP)
-	AP_BlockParams.FilterDescendantsInstances = { kChar, myChar }
+	local ignore = { kChar, myChar }
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if pl.Character then ignore[#ignore + 1] = pl.Character end
+	end
+	AP_BlockParams.FilterDescendantsInstances = ignore
 	local hits = 0
 	for _, h in ipairs(AP_BLOCK_HEIGHTS) do
 		local from = kHRP.Position + Vector3.new(0, h, 0)
 		local to = myHRP.Position + Vector3.new(0, h, 0)
-		local hit = workspace:Raycast(from, to - from, AP_BlockParams)
-		if hit then hits += 1
+		if workspace:Raycast(from, to - from, AP_BlockParams) then hits += 1
 		elseif AP.Cfg.BlockNeedsAll then return false end
 	end
 	if AP.Cfg.BlockNeedsAll then return hits == #AP_BLOCK_HEIGHTS end
-	return hits > 0
+	return hits >= 2
 end
 
 local function AP_IsSafeToParry(char)
@@ -2488,122 +2522,54 @@ local function AP_IsSafeToParry(char)
 	return true
 end
 
-local function AP_TryTrack(kChar, t, myChar, myHRP, kHRP)
-	if not AP.Cfg.AutoParry then return false end
-	local id = AP_GetId(t)
-	if not id or AP_IDS[id] ~= true then return false end
+local function AP_TryTrack(kChar, t, id, myChar, myHRP, kHRP, dist)
+	if not t.IsPlaying then return false end
+	local range = AP_RANGE_BY_ID[id] or AP.Cfg.Radius
+	if dist > range then return false end
 
 	local now = os.clock()
-	local key = tostring(kChar) .. "_" .. id
-	if AP.LastTrigger[key] and (now - AP.LastTrigger[key]) < 0.25 then
+	local rec = AP.Last[t]
+	if rec then
+		if now - rec.t < 0.25 then return false end
+		-- animasi non-loop yang sudah pernah di-parry: jangan tembak ulang sampai diputar ulang
+		if not t.Looped and t.TimePosition >= rec.pos then return false end
+	end
+
+	if not AP_IsSafeToParry(myChar) then
+		if AP_DEBUG then print("[AP] skip: unsafe") end
+		return false
+	end
+	if AP_IsBlocked(kChar, myChar, kHRP, myHRP) then
+		if AP_DEBUG then print("[AP] skip: blocked") end
 		return false
 	end
 
-	local range = AP_RANGE_BY_ID[id] or AP.Cfg.Radius
-	if (myHRP.Position - kHRP.Position).Magnitude > range then return false end
-	if not AP_IsSafeToParry(myChar) then return false end
-	if AP_IsBlocked(kChar, myChar, kHRP, myHRP) then return false end
-
-	AP.LastTrigger[key] = now
+	AP.Last[t] = { t = now, pos = t.TimePosition }
 	if AP_DEBUG then
-		print(string.format("[AutoParry] %s | id=%s | nama=%s | pos=%.2f len=%.2f looped=%s",
-			kChar.Name, id, AP_NAMES[id] or "", t.TimePosition, t.Length, tostring(t.Looped)))
+		print(string.format("[AutoParry] %s | id=%s | nama=%s | dist=%.1f | pos=%.2f len=%.2f",
+			kChar.Name, id, AP_NAMES[id] or "", dist, t.TimePosition, t.Length))
 	end
 	AP_ExecuteParry()
 	return true
 end
 
-local function AP_ScanTracks(kChar, tracks, myChar, myHRP, kHRP)
-	for _, t in ipairs(tracks) do
-		local id = AP_GetId(t)
-		if id and AP_PRIORITY_IDS[id] then
-			if AP_TryTrack(kChar, t, myChar, myHRP, kHRP) then return end
-		end
-	end
-	for _, t in ipairs(tracks) do
-		if AP_TryTrack(kChar, t, myChar, myHRP, kHRP) then return end
-	end
-end
-
-if not AP.Conns then AP.Conns = {} end
-local function AP_Attach(kChar)
-	if not kChar or AP.Attached[kChar] then return end
-	local token = {}
-	AP.Attached[kChar] = token
-	task.spawn(function()
-		local hum, anim
-		local t0 = os.clock()
-		while kChar.Parent and AP.Attached[kChar] == token and os.clock() - t0 < 30 do
-			hum = kChar:FindFirstChildOfClass("Humanoid")
-			anim = hum and hum:FindFirstChildOfClass("Animator")
-			if anim then break end
-			task.wait(0.2)
-		end
-		if AP.Attached[kChar] ~= token then return end
-		if not anim then
-			AP.Attached[kChar] = nil
-			return
-		end
-		AP.Tracked[kChar] = anim
-
-		local c1 = hum.ChildAdded:Connect(function(c)
-			if c:IsA("Animator") and AP.Attached[kChar] == token then
-				AP.Attached[kChar] = nil
-				AP.Tracked[kChar] = nil
-				AP_Attach(kChar)
+local function AP_Step()
+	if not AP.Cfg.AutoParry or ROLE_KILLER then return end
+	AW.Each(AP_MaxRange(), function(kChar, kHRP, anim, dist, myChar, myHRP)
+		local tracks = anim:GetPlayingAnimationTracks()
+		for pass = 1, 2 do
+			for _, t in ipairs(tracks) do
+				local id = AP_GetId(t)
+				if id and AP_IDS[id] and (AP_PRIORITY_IDS[id] == true) == (pass == 1) then
+					if AP_TryTrack(kChar, t, id, myChar, myHRP, kHRP, dist) then return true end
+				end
 			end
-		end)
-		local c2 = kChar.AncestryChanged:Connect(function(_, p)
-			if not p and AP.Attached[kChar] == token then
-				AP.Attached[kChar] = nil
-				AP.Tracked[kChar] = nil
-			end
-		end)
-		local c3 = anim.AnimationPlayed:Connect(function(t)
-			if not AP.Cfg.AutoParry or ROLE_KILLER then return end
-			local myChar = Players.LocalPlayer.Character
-			local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
-			local kHRP = kChar:FindFirstChild("HumanoidRootPart")
-			if not myHRP or not kHRP then return end
-			AP_TryTrack(kChar, t, myChar, myHRP, kHRP)
-		end)
-		table.insert(AP.Conns, c1)
-		table.insert(AP.Conns, c2)
-		table.insert(AP.Conns, c3)
+		end
+		return false
 	end)
 end
 
-local function AP_TryAttach(p)
-	if p ~= Players.LocalPlayer and AP_IsKiller(p) and p.Character then AP_Attach(p.Character) end
-end
-
-local function AP_Setup(p)
-	if p == Players.LocalPlayer then return end
-	track(p.CharacterAdded:Connect(function() AP_TryAttach(p) end))
-	track(p:GetPropertyChangedSignal("Team"):Connect(function() AP_TryAttach(p) end))
-	if p.Character then AP_TryAttach(p) end
-end
-
-local AP_SetupDone = false
-local AP_RefillConn = nil
-local AP_PlayerConn = nil
-local function AP_LazySetup()
-	if AP_SetupDone then return end
-	AP_SetupDone = true
-	for _, p in ipairs(Players:GetPlayers()) do AP_Setup(p) end
-	AP_PlayerConn = Players.PlayerAdded:Connect(AP_Setup)
-	local refillToken = {}
-	AP._refillToken = refillToken
-	task.spawn(function()
-		while gui.Parent and AP._refillToken == refillToken do
-			task.wait(2)
-			for _, p in ipairs(Players:GetPlayers()) do AP_TryAttach(p) end
-		end
-	end)
-end
-
-AP._ScanConn = nil
-
+-- ===== RING (tidak berubah) =====
 local function AP_DestroyRing()
 	if AP.State.RingFolder then pcall(function() AP.State.RingFolder:Destroy() end); AP.State.RingFolder = nil end
 	AP.State.RingParts = nil
@@ -2693,38 +2659,18 @@ local function AP_UpdateRing(hrp, myChar, range)
 	end
 end
 
-AP._RingConn = nil
-
+-- ===== UI ROW (nama & bentuk sama) =====
 local NP_Row = Add("Auto Parry")
 NP_Row:Toggle(false, function(state)
 	AP.Cfg.AutoParry = state
 	if state then
-		AP_LazySetup()
-		for _, p in ipairs(Players:GetPlayers()) do AP_TryAttach(p) end
-		if not AP._ScanConn then
-			local apF = 0
-			AP._ScanConn = RunService.RenderStepped:Connect(function()
-				apF = apF + 1
-				if apF % 2 ~= 0 then return end
-				if not AP.Cfg.AutoParry or ROLE_KILLER then return end
-				local myChar = Players.LocalPlayer.Character
-				local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
-				if not myHRP then return end
-				local maxRange = AP_MaxRange()
-				for kChar, anim in pairs(AP.Tracked) do
-					if not kChar.Parent or not anim.Parent then
-						AP.Tracked[kChar] = nil
-					else
-						local kHRP = kChar:FindFirstChild("HumanoidRootPart")
-						if kHRP and (myHRP.Position - kHRP.Position).Magnitude <= maxRange then
-							AP_ScanTracks(kChar, anim:GetPlayingAnimationTracks(), myChar, myHRP, kHRP)
-						end
-					end
-				end
+		if not AP.ScanConn then
+			AP.ScanConn = RunService.RenderStepped:Connect(function()
+				pcall(AP_Step)
 			end)
 		end
-		if not AP._RingConn then
-			AP._RingConn = RunService.Heartbeat:Connect(function()
+		if not AP.RingConn then
+			AP.RingConn = RunService.Heartbeat:Connect(function()
 				local char = Players.LocalPlayer.Character
 				local hrp = char and char:FindFirstChild("HumanoidRootPart")
 				if AP.Cfg.Circle and AP.Cfg.AutoParry and hrp then
@@ -2735,12 +2681,8 @@ NP_Row:Toggle(false, function(state)
 			end)
 		end
 	else
-		if AP._ScanConn then AP._ScanConn:Disconnect(); AP._ScanConn = nil end
-		if AP._RingConn then AP._RingConn:Disconnect(); AP._RingConn = nil end
-		for _, c in ipairs(AP.Conns) do pcall(function() c:Disconnect() end) end
-		AP.Conns = {}
-		AP.Attached = {}
-		AP.Tracked = {}
+		if AP.ScanConn then AP.ScanConn:Disconnect(); AP.ScanConn = nil end
+		if AP.RingConn then AP.RingConn:Disconnect(); AP.RingConn = nil end
 		AP_DestroyRing()
 	end
 end)
@@ -2757,7 +2699,6 @@ NP_Row:Color(Color3.fromRGB(255, 255, 255), function(c)
 		for _, seg in ipairs(AP.State.RingParts) do pcall(function() seg.Color = c end) end
 	end
 end)
-
 	-- ============================================================
 	-- 8. AUTO GENERATOR (logic asli + fix check normal/instant)
 	-- ============================================================
@@ -3135,93 +3076,106 @@ local AST_Toggle = AST_RefRow:Toggle(false, function(state)
 end)
 AST_RefRow:Dropdown({ "NORMAL", "INSTANT" }, "INSTANT", function(v) AST.Mode = v end)
 
-	-- ============================================================
-	-- 6. AUTO DODGE CROUCH (logic asli)
-	-- ============================================================
-	local ADC = { Enabled = false, Thread = nil, IsCrouching = false, Range = 25, ActivationWindow = 1.5 }
-	local ADC_ABYSSAL = "rbxassetid://109126228335696"
-	local ADC_VIM = game:GetService("VirtualInputManager")
-	local ADC_Mobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+-- ============================================================
+-- 6. AUTO DODGE CROUCH (v2: baca ID animasi saja, tanpa deteksi killer)
+-- ============================================================
+local ADC = { Enabled = false, Conn = nil, IsCrouching = false, Range = 25 }
+local ADC_ID = "109126228335696"
+local ADC_VIM = game:GetService("VirtualInputManager")
+local ADC_EvC = nil
 
-	local function ADC_RunEvent()
-		local ok, ev = pcall(function()
-			return ReplicatedStorage:WaitForChild("Remotes", 2):WaitForChild("Chase", 2):WaitForChild("Runevent", 2)
-		end)
-		if ok then return ev end
-		return nil
-	end
-	local function ADC_GetCrouchBtn()
-		local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
-		if not pg then return nil end
-		local b = pg
-		for seg in string.gmatch("Survivor-mob.Controls.crouch.icon", "[^%.]+") do
-			if b then b = b:FindFirstChild(seg) end
-		end
-		if b and b:IsA("GuiObject") and b.Visible and b.Parent and b.Parent:IsA("GuiButton") then return b.Parent end
-		return nil
-	end
-	local function ADC_FireCrouch(down)
-		local char = Players.LocalPlayer.Character
-		local ev = char and ADC_RunEvent()
-		if ev then
-			local okFire = pcall(function() ev:FireServer(char, not down) end)
-			if okFire then return end
-		end
+local function ADC_RunEvent()
+	if ADC_EvC and ADC_EvC.Parent then return ADC_EvC end
+	local r = ReplicatedStorage:FindFirstChild("Remotes")
+	local c = r and r:FindFirstChild("Chase")
+	ADC_EvC = c and c:FindFirstChild("Runevent")
+	return ADC_EvC
+end
 
-		if ADC_Mobile then
-			local btn = ADC_GetCrouchBtn()
-			if btn then pcall(function() firesignal(btn.MouseButton1Click) end); return end
-			pcall(function() ADC_VIM:SendKeyEvent(down, Enum.KeyCode.LeftControl, false, game) end)
-		else
-			pcall(function() ADC_VIM:SendKeyEvent(down, Enum.KeyCode.LeftControl, false, game) end)
-		end
+local function ADC_GetCrouchBtn()
+	local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
+	local sm = pg and pg:FindFirstChild("Survivor-mob")
+	local ctl = sm and sm:FindFirstChild("Controls")
+	local cr = ctl and ctl:FindFirstChild("crouch")
+	if not cr then return nil end
+	local btn = nil
+	if cr:IsA("GuiButton") then
+		btn = cr
+	else
+		local icon = cr:FindFirstChild("icon")
+		if icon and icon.Parent and icon.Parent:IsA("GuiButton") then btn = icon.Parent end
 	end
-	local function ADC_IsActive()
-		local myChar = Players.LocalPlayer.Character
-		local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
-		if not myHRP then return false end
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= Players.LocalPlayer and p.Team and p.Team.Name == "Killer" and p.Character then
-				local kh = p.Character:FindFirstChild("HumanoidRootPart")
-				if kh then
-					local dist = (myHRP.Position - kh.Position).Magnitude
-					if dist <= ADC.Range then
-						local hum = p.Character:FindFirstChildOfClass("Humanoid")
-						local anim = hum and hum:FindFirstChildOfClass("Animator")
-						if anim then
-							for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do
-								if tr.Animation and tr.Animation.AnimationId == ADC_ABYSSAL then
-									local left = tr.Length - tr.TimePosition
-									if left <= ADC.ActivationWindow then return false end
-									return true
-								end
-							end
-						end
-					end
+	if not btn then return nil end
+	local sg = btn:FindFirstAncestorOfClass("ScreenGui")
+	if sg and sg.Enabled == false then return nil end
+	if btn.Visible == false then return nil end
+	return btn
+end
+
+local function ADC_FireCrouch(down)
+	-- 1) tombol HP (firesignal)
+	local btn = ADC_GetCrouchBtn()
+	if btn and typeof(firesignal) == "function" then
+		if pcall(firesignal, btn.MouseButton1Click) then return end
+	end
+	-- 2) remote
+	local char = Players.LocalPlayer.Character
+	local ev = char and ADC_RunEvent()
+	if ev then
+		if pcall(function() ev:FireServer(char, not down) end) then return end
+	end
+	-- 3) keyboard PC
+	pcall(function() ADC_VIM:SendKeyEvent(down, Enum.KeyCode.LeftControl, false, game) end)
+end
+
+local function ADC_IsActive()
+	local found = false
+	AW.Each(ADC.Range, function(kChar, kHRP, anim)
+		for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do
+			if tr.IsPlaying then
+				local a = tr.Animation
+				local id = a and string.match(tostring(a.AnimationId), "%d+")
+				if id == ADC_ID then
+					found = true
+					return true
 				end
 			end
 		end
 		return false
-	end
-	local ADC_Row = Add("Auto Dodge Crouch")
-	local ADC_Toggle = ADC_Row:Toggle(false, function(state)
-		ADC.Enabled = state
-		if ADC.Thread then pcall(function() task.cancel(ADC.Thread) end); ADC.Thread = nil end
-		if state then
-			ADC.Thread = task.spawn(function()
-				while ADC.Enabled do
-					local active = ADC_IsActive()
-					if active and not ADC.IsCrouching then ADC.IsCrouching = true; ADC_FireCrouch(true)
-					elseif not active and ADC.IsCrouching then ADC.IsCrouching = false; ADC_FireCrouch(false) end
-					task.wait(0.1)
-				end
-				if ADC.IsCrouching then ADC.IsCrouching = false; ADC_FireCrouch(false) end
-			end)
-		else
-			if ADC.IsCrouching then ADC.IsCrouching = false; ADC_FireCrouch(false) end
-		end
 	end)
-	ADC_Toggle.Extras = { ADC_Row:Stepper({ Min = 15, Max = 35, Step = 1, Default = 25 }, function(v) ADC.Range = v end) }	
+	return found
+end
+
+local function ADC_Release()
+	if ADC.IsCrouching then
+		ADC.IsCrouching = false
+		ADC_FireCrouch(false)
+	end
+end
+
+local function ADC_Step()
+	if not ADC.Enabled then return end
+	if ROLE_KILLER then ADC_Release(); return end
+	local active = ADC_IsActive()
+	if active and not ADC.IsCrouching then
+		ADC.IsCrouching = true
+		ADC_FireCrouch(true)
+	elseif not active and ADC.IsCrouching then
+		ADC_Release()
+	end
+end
+
+local ADC_Row = Add("Auto Dodge Crouch")
+local ADC_Toggle = ADC_Row:Toggle(false, function(state)
+	ADC.Enabled = state
+	if ADC.Conn then ADC.Conn:Disconnect(); ADC.Conn = nil end
+	if state then
+		ADC.Conn = RunService.RenderStepped:Connect(function() pcall(ADC_Step) end)
+	else
+		ADC_Release()
+	end
+end)
+ADC_Toggle.Extras = { ADC_Row:Stepper({ Min = 15, Max = 35, Step = 1, Default = 25 }, function(v) ADC.Range = v end) }
 
 	-- ============================================================
 	-- 2. SELF HEAL (logic asli)
