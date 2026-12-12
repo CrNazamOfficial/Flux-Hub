@@ -1,4 +1,3 @@
-
 -- ===== FLUX HUB FIXED - BAGIAN 1/3 =====
 -- Baris 1 sampai sebelum RunTab("Information", ...)
 -- Tempel apa adanya. Lanjutan di pesan berikutnya.
@@ -2299,406 +2298,303 @@ end
 -- ============================================================
 -- 7. AUTO PARRY (v2: baca ID animasi saja, tanpa deteksi killer)
 -- ============================================================
-local AP = {
-	Cfg = {
-		AutoParry = false,
-		Circle = true,
-		Radius = 12,
-		BlockNeedsAll = false,
-		ParrySafety = true,
-		RingColor = Color3.fromRGB(255, 255, 255),
-	},
-	State = { Cooldown = false, CooldownThread = nil, RingFolder = nil, RingParts = nil, RayParams = nil, RayChar = nil },
-	Last = setmetatable({}, { __mode = "k" }),
-	Cache = { Remote = nil, Button = nil },
-	ScanConn = nil,
-	RingConn = nil,
-}
+do
+	local CollectionService = game:GetService("CollectionService")
+	local LP = Players.LocalPlayer
+	local playerGui = LP:WaitForChild("PlayerGui")
 
--- ===== SHARED: scanner animasi semua player lain (dipakai Auto Parry + Auto Dodge) =====
-local AW = { Anim = setmetatable({}, { __mode = "k" }) }
-function AW.Animator(char)
-	local a = AW.Anim[char]
-	if a and a.Parent then return a end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	a = hum and hum:FindFirstChildOfClass("Animator")
-	AW.Anim[char] = a
-	return a
-end
--- cb(char, hrp, animator, dist, myChar, myHRP) -> return true untuk berhenti
-function AW.Each(maxRange, cb)
-	local lp = Players.LocalPlayer
-	local myChar = lp.Character
-	local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
-	if not myHRP then return end
-	local mp = myHRP.Position
-	for _, pl in ipairs(Players:GetPlayers()) do
-		if pl ~= lp then
-			local ch = pl.Character
-			local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				local d = (hrp.Position - mp).Magnitude
-				if d <= maxRange then
-					local an = AW.Animator(ch)
-					if an and cb(ch, hrp, an, d, myChar, myHRP) then return end
-				end
-			end
+	local RANGE = 12
+	local POLL = 0.1
+
+	local SPECIAL_RANGE = { ["98163597193511"] = 14 }
+
+	local KNOWN = {
+		{ "129626174716003", "Lungehold Jason" },
+		{ "113691709436161", "Attack Jason" },
+		{ "93902163029544", "Lungehold Jeff" },
+		{ "75618342544502", "Attack Jeff" },
+		{ "104540716539347", "FrenzHold Jeff" },
+		{ "79310600168078", "FrenzyAttack Jeff" },
+		{ "113255068724446", "Lungehold Hidden" },
+		{ "74968262036854", "Attack Hidden" },
+		{ "82666958311998", "Frenzy Hidden" },
+		{ "98163597193511", "Menusuk Hidden" },
+		{ "125430111937587", "Lungehold Abys" },
+		{ "101636125032002", "Attack Abys" },
+		{ "117042998468241", "Lungehold Myers" },
+		{ "133963973694098", "Attack Myers" },
+		{ "84926129581106", "Lungehold Veil" },
+		{ "81963230963908", "Attack Veil" },
+		{ "105374834496520", "Lungehold Masked" },
+		{ "111920872708571", "Attack Masked" },
+		{ "117070354890871", "Lungehold Gergaji Masked" },
+		{ "106871536134254", "Attack Gergajj Masked" },
+		{ "138720291317243", "Attack Harimau Masked" },
+		{ "115244153053858", "Lungehold Ular Masked" },
+		{ "130593238885843", "Attack Ular Masked" },
+		{ "135002183282873", "Lungehold Cure" },
+		{ "121216847022485", "Attack Cure" },
+		{ "127417297154354", "Lungehold Butcher" },
+		{ "83333467665074", "Attack Butcher" },
+	}
+
+	local known = {}
+	for _, v in ipairs(KNOWN) do known[v[1]] = v[2] end
+
+	local env = getgenv and getgenv() or _G
+	if env.SpyRangeStop then pcall(env.SpyRangeStop) end
+
+	local alive, enabled = true, false
+	local tracked = setmetatable({}, { __mode = "k" })
+	local hooked = setmetatable({}, { __mode = "k" })
+
+	local function root(char)
+		return char and char:FindFirstChild("HumanoidRootPart")
+	end
+
+	local function distTo(char)
+		local a, b = root(LP.Character), root(char)
+		return a and b and (a.Position - b.Position).Magnitude or math.huge
+	end
+
+	local function fire()
+		local pg = LP:FindFirstChild("PlayerGui")
+		local sm = pg and pg:FindFirstChild("Survivor-mob")
+		local ctl = sm and sm:FindFirstChild("Controls")
+		local b = ctl and ctl:FindFirstChild("Gui-mob")
+		if not b then return end
+		for _, c in ipairs(getconnections(b.MouseButton1Down)) do
+			local f = c.Function
+			if f then task.spawn(f) end
 		end
 	end
-end
 
-local AP_LIST = {
-	{ "129626174716003", "Lungehold Jason" },
-	{ "113691709436161", "Attack Jason" },
-	{ "93902163029544", "Lungehold Jeff" },
-	{ "75618342544502", "Attack Jeff" },
-	{ "104540716539347", "FrenzHold Jeff" },
-	{ "79310600168078", "FrenzyAttack Jeff" },
-	{ "113255068724446", "Lungehold Hidden" },
-	{ "74968262036854", "Attack Hidden" },
-	{ "82666958311998", " Frenzy Hidden" },
-	{ "98163597193511", "Menusuk Hidden" },
-	{ "125430111937587", "Lungehold Abys" },
-	{ "101636125032002", "Attack Abys" },
-	{ "117042998468241", "Lungehold Myers" },
-	{ "133963973694098", "Attack Myers" },
-	{ "84926129581106", "Lungehold Veil" },
-	{ "81963230963908", "Attack Veil" },
-	{ "105374834496520", "Lungehold Masked" },
-	{ "111920872708571", "Attack Masked" },
-	{ "117070354890871", "Lungehold Gergaji Masked" },
-	{ "106871536134254", "Attack Gergajj Masked" },
-	{ "138720291317243", "Attack Harimau Masked" },
-	{ "115244153053858", "Lungehold Ular Masked" },
-	{ "130593238885843", "Attack Ular Masked" },
-	{ "135002183282873", "Lungehold Cure" },
-	{ "121216847022485", "Attack Cure" },
-	{ "127417297154354", "Lungehold Butcher" },
-	{ "83333467665074", "Attack Butcher" },
-}
+	local BUSY = { "isVaulting", "isSliding", "isDroppingPallet", "isRepairing", "isHealing", "isUnhooking", "isExiting" }
+	local readyAt = 0
 
-local AP_PRIORITY_IDS = {
-	["98163597193511"] = true,
-	["74968262036854"] = true,
-	["113255068724446"] = true,
-}
+	LP.CharacterAdded:Connect(function() readyAt = 0 end)
 
-local AP_RANGE_BY_ID = {
-	["98163597193511"] = 16,
-}
-local AP_DEBUG = false
-
-local AP_IDS = {}
-local AP_NAMES = {}
-for _, e in ipairs(AP_LIST) do
-	local id = type(e[1]) == "string" and string.match(e[1], "^%s*(%d+)%s*$") or nil
-	if id and e[3] ~= false then
-		AP_IDS[id] = true
-		AP_NAMES[id] = tostring(e[2] or "")
-	end
-end
-
-local function AP_MaxRange()
-	local m = AP.Cfg.Radius
-	for _, r in pairs(AP_RANGE_BY_ID) do
-		if r > m then m = r end
-	end
-	return m
-end
-
-local AP_IdCache = setmetatable({}, { __mode = "k" })
-local function AP_GetId(t)
-	local cached = AP_IdCache[t]
-	if cached ~= nil then return cached or nil end
-	local id = nil
-	local an = t.Animation
-	local aid = an and an.AnimationId
-	if type(aid) == "string" and aid ~= "" then
-		id = string.match(aid, "%d+")
-	end
-	AP_IdCache[t] = id or false
-	return id
-end
-
-local function AP_GetRemote()
-	local r = AP.Cache.Remote
-	if r and r.Parent then return r end
-	local rem = ReplicatedStorage:FindFirstChild("Remotes")
-	local i = rem and rem:FindFirstChild("Items")
-	local d = i and i:FindFirstChild("Parrying Dagger")
-	r = d and d:FindFirstChild("parry")
-	AP.Cache.Remote = r
-	return r
-end
-
-local function AP_GetButton()
-	local b = AP.Cache.Button
-	if b and b.Parent then return b end
-	local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
-	local sm = pg and pg:FindFirstChild("Survivor-mob")
-	local c = sm and sm:FindFirstChild("Controls")
-	b = c and c:FindFirstChild("Gui-mob")
-	AP.Cache.Button = b
-	return b
-end
-
-local function AP_PCClick()
-	if mouse2click then mouse2click()
-	elseif mouse2press and mouse2release then mouse2press(); mouse2release()
-	elseif MouseButton2Click then MouseButton2Click() end
-end
-
-local function AP_ExecuteParry()
-	pcall(function()
-		local pr = AP_GetRemote()
-		if pr then pr:FireServer() end
-	end)
-	pcall(function()
-		local b = AP_GetButton()
-		if b then
-			if firesignal then
-				firesignal(b.MouseButton1Down)
-				firesignal(b.MouseButton1Up)
-			elseif getconnections then
-				for _, x in ipairs(getconnections(b.MouseButton1Down)) do pcall(function() x:Fire() end) end
-			else
-				AP_PCClick()
+	task.spawn(function()
+		local remote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Items")
+			:WaitForChild("Parrying Dagger"):WaitForChild("parryResult")
+		remote.OnClientEvent:Connect(function(_, cooldown, permanent, reset, char)
+			if char ~= LP.Character then return end
+			if reset == true then
+				readyAt = 0
+			elseif permanent == true then
+				readyAt = math.huge
+			elseif tonumber(cooldown) then
+				readyAt = os.clock() + tonumber(cooldown)
 			end
-		else
-			AP_PCClick()
-		end
+		end)
 	end)
-end
 
-task.spawn(function()
-	local r = ReplicatedStorage:WaitForChild("Remotes", 5)
-	local i = r and r:WaitForChild("Items", 5)
-	local d = i and i:WaitForChild("Parrying Dagger", 5)
-	local pr = d and d:WaitForChild("parryResult", 5)
-	if pr then
-		track(pr.OnClientEvent:Connect(function(a, b)
-			local cd = tonumber(b) or ((a == true) and 90 or 60)
-			AP.State.Cooldown = true
-			if AP.State.CooldownThread then task.cancel(AP.State.CooldownThread) end
-			AP.State.CooldownThread = task.delay(cd, function() AP.State.Cooldown = false end)
-		end))
-	end
-end)
-
--- ===== CEK TEMBOK =====
-local AP_BlockParams = RaycastParams.new()
-AP_BlockParams.FilterType = Enum.RaycastFilterType.Exclude
-AP_BlockParams.RespectCanCollide = true
-local AP_BLOCK_HEIGHTS = { 0, 2 }
-
-local function AP_IsBlocked(kChar, myChar, kHRP, myHRP)
-	local ignore = { kChar, myChar }
-	for _, pl in ipairs(Players:GetPlayers()) do
-		if pl.Character then ignore[#ignore + 1] = pl.Character end
-	end
-	AP_BlockParams.FilterDescendantsInstances = ignore
-	local hits = 0
-	for _, h in ipairs(AP_BLOCK_HEIGHTS) do
-		local from = kHRP.Position + Vector3.new(0, h, 0)
-		local to = myHRP.Position + Vector3.new(0, h, 0)
-		if workspace:Raycast(from, to - from, AP_BlockParams) then hits += 1
-		elseif AP.Cfg.BlockNeedsAll then return false end
-	end
-	if AP.Cfg.BlockNeedsAll then return hits == #AP_BLOCK_HEIGHTS end
-	return hits >= 2
-end
-
-local function AP_IsSafeToParry(char)
-	if not AP.Cfg.ParrySafety then return true end
-	if not char then return false end
-	local io = char:FindFirstChild("CheckInterractable")
-	if io then
-		if io:GetAttribute("isVaulting") == true then return false end
-		if io:GetAttribute("isRepairing") == true then return false end
-		if io:GetAttribute("isUnhooking") == true then return false end
-		if io:GetAttribute("isHealing") == true then return false end
-		if io:GetAttribute("isSliding") == true then return false end
-	end
-	return true
-end
-
-local function AP_TryTrack(kChar, t, id, myChar, myHRP, kHRP, dist)
-	if not t.IsPlaying then return false end
-	local range = AP_RANGE_BY_ID[id] or AP.Cfg.Radius
-	if dist > range then return false end
-
-	local now = os.clock()
-	local rec = AP.Last[t]
-	if rec then
-		if now - rec.t < 0.25 then return false end
-		-- animasi non-loop yang sudah pernah di-parry: jangan tembak ulang sampai diputar ulang
-		if not t.Looped and t.TimePosition >= rec.pos then return false end
-	end
-
-	if not AP_IsSafeToParry(myChar) then
-		if AP_DEBUG then print("[AP] skip: unsafe") end
-		return false
-	end
-	if AP_IsBlocked(kChar, myChar, kHRP, myHRP) then
-		if AP_DEBUG then print("[AP] skip: blocked") end
+	local function hasDagger(char)
+		for _, v in ipairs(char:GetChildren()) do
+			if v.Name:lower():find("parry") then return true end
+		end
 		return false
 	end
 
-	AP.Last[t] = { t = now, pos = t.TimePosition }
-	if AP_DEBUG then
-		print(string.format("[AutoParry] %s | id=%s | nama=%s | dist=%.1f | pos=%.2f len=%.2f",
-			kChar.Name, id, AP_NAMES[id] or "", dist, t.TimePosition, t.Length))
-	end
-	AP_ExecuteParry()
-	return true
-end
-
-local function AP_Step()
-	if not AP.Cfg.AutoParry or ROLE_KILLER then return end
-	AW.Each(AP_MaxRange(), function(kChar, kHRP, anim, dist, myChar, myHRP)
-		local tracks = anim:GetPlayingAnimationTracks()
-		for pass = 1, 2 do
-			for _, t in ipairs(tracks) do
-				local id = AP_GetId(t)
-				if id and AP_IDS[id] and (AP_PRIORITY_IDS[id] == true) == (pass == 1) then
-					if AP_TryTrack(kChar, t, id, myChar, myHRP, kHRP, dist) then return true end
-				end
+	local function iconDimmed()
+		local pc = playerGui:FindFirstChild("Survivor") or playerGui:FindFirstChild("Survivor-con")
+		local gen = pc and pc:FindFirstChild("Gen", true)
+		local frame = gen and gen:FindFirstChild("ItemFrame")
+		local mob = playerGui:FindFirstChild("Survivor-mob")
+		local controls = mob and mob:FindFirstChild("Controls")
+		local icons = { frame and frame:FindFirstChild("Gui"), controls and controls:FindFirstChild("Gui-mob") }
+		for _, icon in pairs(icons) do
+			if (icon:IsA("ImageLabel") or icon:IsA("ImageButton")) and icon.ImageColor3.R < 0.5 then
+				return true
 			end
 		end
 		return false
+	end
+
+	local function canParry()
+		local char = LP.Character
+		if not char or not hasDagger(char) or os.clock() < readyAt then return false end
+
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		local root = char:FindFirstChild("HumanoidRootPart")
+		if not hum or not root or hum.Health < hum.MaxHealth * 0.5 then return false end
+
+		if CollectionService:HasTag(char, "Silenced") or CollectionService:HasTag(root, "doing action") then return false end
+		if LP:GetAttribute("IsDead") or char:GetAttribute("Trapped") or char:GetAttribute("IsCarried") or char:GetAttribute("IsHooked") then return false end
+
+		local check = char:FindFirstChild("CheckInterractable")
+		if check then
+			for _, name in ipairs(BUSY) do
+				if check:GetAttribute(name) then return false end
+			end
+		end
+		return not iconDimmed()
+	end
+
+	local function register(track, plr)
+	    if ROLE_KILLER then return end
+		if not (alive and enabled) or tracked[track] or not track.IsPlaying then return end
+		local anim = track.Animation
+		local id = anim and anim.AnimationId:match("%d+")
+		local label = id and known[id]
+		if not label then return end
+		if distTo(plr.Character) > (SPECIAL_RANGE[id] or RANGE) then return end
+
+		if not canParry() then return end
+		tracked[track] = true
+		track.Stopped:Once(function() tracked[track] = nil end)
+		fire()
+	end
+
+	local function pollPlayer(plr)
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local animator = hum and hum:FindFirstChildOfClass("Animator")
+		if not animator or distTo(char) > 14 then return end
+		for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
+			register(t, plr)
+		end
+	end
+
+	local function hookAnimator(an, plr)
+		if hooked[an] then return end
+		hooked[an] = true
+		an.AnimationPlayed:Connect(function(t) register(t, plr) end)
+	end
+
+	local function hookChar(plr, char)
+		local hum = char:WaitForChild("Humanoid", 8)
+		if not hum then return end
+		local an = hum:FindFirstChildOfClass("Animator")
+		if an then hookAnimator(an, plr) end
+		hum.ChildAdded:Connect(function(c)
+			if c:IsA("Animator") then hookAnimator(c, plr) end
+		end)
+	end
+
+	local function hookPlayer(plr)
+		if plr == LP then return end
+		if plr.Character then task.spawn(hookChar, plr, plr.Character) end
+		plr.CharacterAdded:Connect(function(c) hookChar(plr, c) end)
+	end
+
+	for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
+	local addConn = Players.PlayerAdded:Connect(hookPlayer)
+
+	local acc = 0
+	local hb = RunService.Heartbeat:Connect(function(dt)
+		acc += dt
+		if acc < POLL then return end
+		acc = 0
+		if not enabled then return end
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LP then pollPlayer(p) end
+		end
 	end)
-end
 
--- ===== RING (tidak berubah) =====
-local function AP_DestroyRing()
-	if AP.State.RingFolder then pcall(function() AP.State.RingFolder:Destroy() end); AP.State.RingFolder = nil end
-	AP.State.RingParts = nil
-end
-
-local function AP_EnsureRing()
-	local cam = workspace.CurrentCamera
-	if not cam then return nil end
-	if AP.State.RingFolder and AP.State.RingFolder.Parent == cam then return AP.State.RingParts end
-	AP_DestroyRing()
-	local f = Instance.new("Folder"); f.Name = "AP_Ring"; f.Parent = cam; AP.State.RingFolder = f
-	local segs = {}
-	for i = 1, 32 do
-		local p = Instance.new("Part")
-		p.Name = "Seg_" .. i; p.Anchored = true; p.CanCollide = false; p.CanQuery = false; p.CanTouch = false; p.CastShadow = false
-		p.Material = Enum.Material.Neon; p.Size = Vector3.new(1, 0.05, 0.18); p.Color = AP.Cfg.RingColor; p.Transparency = 0.35
-		p.TopSurface = Enum.SurfaceType.Smooth; p.BottomSurface = Enum.SurfaceType.Smooth
-		p.Parent = f
-		segs[i] = p
+	local Ring = { Circle = true, Color = Color3.fromRGB(255, 255, 255), Folder = nil, Parts = nil, RayParams = nil, RayChar = nil }
+	local function AP_DestroyRing()
+		if Ring.Folder then pcall(function() Ring.Folder:Destroy() end); Ring.Folder = nil end
+		Ring.Parts = nil
 	end
-	AP.State.RingParts = segs
-	return segs
-end
-
-local function AP_GroundDy(hrp, myChar)
-	if not hrp then return 0 end
-	if not AP.State.RayParams then
-		AP.State.RayParams = RaycastParams.new()
-		AP.State.RayParams.FilterType = Enum.RaycastFilterType.Exclude
-		AP.State.RayParams.RespectCanCollide = true
-	end
-	if AP.State.RayChar ~= myChar then
-		AP.State.RayChar = myChar
-		AP.State.RayParams.FilterDescendantsInstances = myChar and { myChar } or {}
-	end
-	local ok, res = pcall(workspace.Raycast, workspace, hrp.Position, Vector3.new(0, -30, 0), AP.State.RayParams)
-	if ok and res then return (res.Position.Y + 0.1) - hrp.Position.Y end
-	local hip = 2
-	local hum = myChar and myChar:FindFirstChildOfClass("Humanoid")
-	if hum and hum.HipHeight and hum.HipHeight >= 0.1 then hip = hum.HipHeight end
-	return -(hip + hrp.Size.Y / 2) + 0.1
-end
-
-local AP_RingCache = { range = nil, parts = nil, mx = {}, mz = {}, rot = {}, cfs = {}, dy = 0, dyAt = -10 }
-local function AP_UpdateRing(hrp, myChar, range)
-	local parts = AP_EnsureRing()
-	if not parts then return end
-	local cam = workspace.CurrentCamera
-	if AP.State.RingFolder.Parent ~= cam then AP.State.RingFolder.Parent = cam end
-	local rc = AP_RingCache
-	if rc.range ~= range or rc.parts ~= parts then
-		rc.range = range
-		rc.parts = parts
-		local step = (2 * math.pi) / 32
+	local function AP_EnsureRing()
+		local cam = workspace.CurrentCamera
+		if not cam then return nil end
+		if Ring.Folder and Ring.Folder.Parent == cam then return Ring.Parts end
+		AP_DestroyRing()
+		local f = Instance.new("Folder"); f.Name = "AP_Ring"; f.Parent = cam; Ring.Folder = f
+		local segs = {}
 		for i = 1, 32 do
-			local a0 = (i - 1) * step
-			local a1 = a0 + step * 0.7
-			local p0x, p0z = math.cos(a0) * range, math.sin(a0) * range
-			local p1x, p1z = math.cos(a1) * range, math.sin(a1) * range
-			local dx, dz = p1x - p0x, p1z - p0z
-			local len = math.sqrt(dx * dx + dz * dz)
-			rc.mx[i], rc.mz[i] = (p0x + p1x) / 2, (p0z + p1z) / 2
-			rc.rot[i] = CFrame.Angles(0, -math.atan2(dz, dx), 0)
-			local seg = parts[i]
-			if len < 0.001 then
-				seg.Transparency = 1
-			else
-				seg.Size = Vector3.new(len, 0.05, 0.18)
-				seg.Transparency = 0.35
+			local p = Instance.new("Part")
+			p.Name = "Seg_" .. i; p.Anchored = true; p.CanCollide = false; p.CanQuery = false; p.CanTouch = false; p.CastShadow = false
+			p.Material = Enum.Material.Neon; p.Size = Vector3.new(1, 0.05, 0.18); p.Color = Ring.Color; p.Transparency = 0.35
+			p.Parent = f
+			segs[i] = p
+		end
+		Ring.Parts = segs
+		return segs
+	end
+	local function AP_GroundDy(hrp, myChar)
+		if not Ring.RayParams then
+			Ring.RayParams = RaycastParams.new()
+			Ring.RayParams.FilterType = Enum.RaycastFilterType.Exclude
+			Ring.RayParams.RespectCanCollide = true
+		end
+		if Ring.RayChar ~= myChar then
+			Ring.RayChar = myChar
+			Ring.RayParams.FilterDescendantsInstances = myChar and { myChar } or {}
+		end
+		local res = workspace:Raycast(hrp.Position, Vector3.new(0, -30, 0), Ring.RayParams)
+		if res then return (res.Position.Y + 0.1) - hrp.Position.Y end
+		return -2.9
+	end
+	local AP_RC = { range = nil, parts = nil, mx = {}, mz = {}, rot = {}, cfs = {}, dy = 0, dyAt = -10 }
+	local function AP_UpdateRing(hrp, myChar, range)
+		local parts = AP_EnsureRing()
+		if not parts then return end
+		local rc = AP_RC
+		if rc.range ~= range or rc.parts ~= parts then
+			rc.range = range; rc.parts = parts
+			local step = (2 * math.pi) / 32
+			for i = 1, 32 do
+				local a0 = (i - 1) * step
+				local a1 = a0 + step * 0.7
+				local p0x, p0z = math.cos(a0) * range, math.sin(a0) * range
+				local p1x, p1z = math.cos(a1) * range, math.sin(a1) * range
+				local dx, dz = p1x - p0x, p1z - p0z
+				rc.mx[i], rc.mz[i] = (p0x + p1x) / 2, (p0z + p1z) / 2
+				rc.rot[i] = CFrame.Angles(0, -math.atan2(dz, dx), 0)
+				parts[i].Size = Vector3.new(math.sqrt(dx * dx + dz * dz), 0.05, 0.18)
+				parts[i].Color = Ring.Color
 			end
-			seg.Color = AP.Cfg.RingColor
+		end
+		local now = os.clock()
+		if now - rc.dyAt >= 0.12 then rc.dyAt = now; rc.dy = AP_GroundDy(hrp, myChar) end
+		local pos = hrp.Position
+		local baseY = pos.Y + rc.dy
+		for i = 1, 32 do rc.cfs[i] = CFrame.new(pos.X + rc.mx[i], baseY, pos.Z + rc.mz[i]) * rc.rot[i] end
+		if not pcall(workspace.BulkMoveTo, workspace, parts, rc.cfs, Enum.BulkMoveMode.FireCFrameChanged) then
+			for i = 1, 32 do parts[i].CFrame = rc.cfs[i] end
 		end
 	end
-	local now = os.clock()
-	if now - rc.dyAt >= 0.12 then
-		rc.dyAt = now
-		rc.dy = AP_GroundDy(hrp, myChar)
-	end
-	local pos = hrp.Position
-	local baseY = pos.Y + rc.dy
-	for i = 1, 32 do
-		rc.cfs[i] = CFrame.new(pos.X + rc.mx[i], baseY, pos.Z + rc.mz[i]) * rc.rot[i]
-	end
-	local okB = pcall(workspace.BulkMoveTo, workspace, parts, rc.cfs, Enum.BulkMoveMode.FireCFrameChanged)
-	if not okB then
-		for i = 1, 32 do parts[i].CFrame = rc.cfs[i] end
-	end
-end
 
--- ===== UI ROW (nama & bentuk sama) =====
-local NP_Row = Add("Auto Parry")
-NP_Row:Toggle(false, function(state)
-	AP.Cfg.AutoParry = state
-	if state then
-		if not AP.ScanConn then
-			AP.ScanConn = RunService.RenderStepped:Connect(function()
-				pcall(AP_Step)
-			end)
+	local ringConn = RunService.Heartbeat:Connect(function()
+		if not alive then return end
+		local char = LP.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if Ring.Circle and enabled and not ROLE_KILLER and hrp then
+			pcall(AP_UpdateRing, hrp, char, RANGE)
+		elseif Ring.Folder then
+			AP_DestroyRing()
 		end
-		if not AP.RingConn then
-			AP.RingConn = RunService.Heartbeat:Connect(function()
-				local char = Players.LocalPlayer.Character
-				local hrp = char and char:FindFirstChild("HumanoidRootPart")
-				if AP.Cfg.Circle and AP.Cfg.AutoParry and hrp then
-					AP_UpdateRing(hrp, char, AP.Cfg.Radius)
-				elseif AP.State.RingFolder then
-					AP_DestroyRing()
-				end
-			end)
-		end
-	else
-		if AP.ScanConn then AP.ScanConn:Disconnect(); AP.ScanConn = nil end
-		if AP.RingConn then AP.RingConn:Disconnect(); AP.RingConn = nil end
+	end)
+
+	env.SpyRangeStop = function()
+		alive = false
+		hb:Disconnect()
+		addConn:Disconnect()
+		ringConn:Disconnect()
 		AP_DestroyRing()
 	end
-end)
-NP_Row:Stepper({ Min = 5, Max = 12, Step = 1, Default = 12 }, function(v)
-	AP.Cfg.Radius = v
-end)
-NP_Row:Check("Range Parry", true, function(v)
-	AP.Cfg.Circle = v
-	if not v then AP_DestroyRing() end
-end)
-NP_Row:Color(Color3.fromRGB(255, 255, 255), function(c)
-	AP.Cfg.RingColor = c
-	if AP.State.RingParts then
-		for _, seg in ipairs(AP.State.RingParts) do pcall(function() seg.Color = c end) end
-	end
-end)
+	pcall(function() gui.Destroying:Connect(env.SpyRangeStop) end)
+
+	local NP_Row = Add("Auto Parry")
+	NP_Row:Toggle(false, function(state)
+		enabled = state
+		if not state then AP_DestroyRing() end
+	end)
+	NP_Row:Stepper({ Min = 5, Max = 12, Step = 1, Default = 12 }, function(v) RANGE = v end)
+	NP_Row:Check("Range Parry", true, function(v)
+		Ring.Circle = v
+		if not v then AP_DestroyRing() end
+	end)
+	NP_Row:Color(Color3.fromRGB(255, 255, 255), function(c)
+		Ring.Color = c
+		if Ring.Parts then
+			for _, seg in ipairs(Ring.Parts) do pcall(function() seg.Color = c end) end
+		end
+	end)
+end
 	-- ============================================================
 	-- 8. AUTO GENERATOR (logic asli + fix check normal/instant)
 	-- ============================================================
