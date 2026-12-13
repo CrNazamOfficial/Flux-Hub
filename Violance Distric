@@ -2304,7 +2304,6 @@ do
 	local playerGui = LP:WaitForChild("PlayerGui")
 
 	local RANGE = 12
-	local POLL = 0.1
 
 	local SPECIAL_RANGE = { ["98163597193511"] = 14 }
 
@@ -2481,11 +2480,7 @@ do
 	for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
 	local addConn = Players.PlayerAdded:Connect(hookPlayer)
 
-	local acc = 0
-	local hb = RunService.Heartbeat:Connect(function(dt)
-		acc += dt
-		if acc < POLL then return end
-		acc = 0
+		local hb = RunService.RenderStepped:Connect(function()
 		if not enabled then return end
 		for _, p in ipairs(Players:GetPlayers()) do
 			if p ~= LP then pollPlayer(p) end
@@ -2971,108 +2966,130 @@ local AST_Toggle = AST_RefRow:Toggle(false, function(state)
 	end
 end)
 AST_RefRow:Dropdown({ "NORMAL", "INSTANT" }, "INSTANT", function(v) AST.Mode = v end)
-
 -- ============================================================
--- 6. AUTO DODGE CROUCH (v2: baca ID animasi saja, tanpa deteksi killer)
+-- 6. AUTO DODGE CROUCH
 -- ============================================================
-local ADC = { Enabled = false, Conn = nil, IsCrouching = false, Range = 25 }
-local ADC_ID = "109126228335696"
-local ADC_VIM = game:GetService("VirtualInputManager")
-local ADC_EvC = nil
+do
+	local LP = Players.LocalPlayer
 
-local function ADC_RunEvent()
-	if ADC_EvC and ADC_EvC.Parent then return ADC_EvC end
-	local r = ReplicatedStorage:FindFirstChild("Remotes")
-	local c = r and r:FindFirstChild("Chase")
-	ADC_EvC = c and c:FindFirstChild("Runevent")
-	return ADC_EvC
-end
+	local DODGE_ID = "109126228335696"
+	local RANGE = 25
 
-local function ADC_GetCrouchBtn()
-	local pg = Players.LocalPlayer:FindFirstChild("PlayerGui")
-	local sm = pg and pg:FindFirstChild("Survivor-mob")
-	local ctl = sm and sm:FindFirstChild("Controls")
-	local cr = ctl and ctl:FindFirstChild("crouch")
-	if not cr then return nil end
-	local btn = nil
-	if cr:IsA("GuiButton") then
-		btn = cr
-	else
-		local icon = cr:FindFirstChild("icon")
-		if icon and icon.Parent and icon.Parent:IsA("GuiButton") then btn = icon.Parent end
+	local env = getgenv and getgenv() or _G
+	if env.AutoDodgeStop then pcall(env.AutoDodgeStop) end
+
+	local alive, enabled, crouching = true, false, false
+	local active = {}
+	local hooked = setmetatable({}, { __mode = "k" })
+	local conns = {}
+
+	local function bind(signal, fn)
+		conns[#conns + 1] = signal:Connect(fn)
 	end
-	if not btn then return nil end
-	local sg = btn:FindFirstAncestorOfClass("ScreenGui")
-	if sg and sg.Enabled == false then return nil end
-	if btn.Visible == false then return nil end
-	return btn
-end
 
-local function ADC_FireCrouch(down)
-	-- 1) tombol HP (firesignal)
-	local btn = ADC_GetCrouchBtn()
-	if btn and typeof(firesignal) == "function" then
-		if pcall(firesignal, btn.MouseButton1Click) then return end
+	local function root(char)
+		return char and char:FindFirstChild("HumanoidRootPart")
 	end
-	-- 2) remote
-	local char = Players.LocalPlayer.Character
-	local ev = char and ADC_RunEvent()
-	if ev then
-		if pcall(function() ev:FireServer(char, not down) end) then return end
-	end
-	-- 3) keyboard PC
-	pcall(function() ADC_VIM:SendKeyEvent(down, Enum.KeyCode.LeftControl, false, game) end)
-end
 
-local function ADC_IsActive()
-	local found = false
-	AW.Each(ADC.Range, function(kChar, kHRP, anim)
-		for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do
-			if tr.IsPlaying then
-				local a = tr.Animation
-				local id = a and string.match(tostring(a.AnimationId), "%d+")
-				if id == ADC_ID then
-					found = true
-					return true
-				end
-			end
+	local function distTo(char)
+		local a, b = root(LP.Character), root(char)
+		return a and b and (a.Position - b.Position).Magnitude or math.huge
+	end
+
+	local function fire()
+		local cr = LP.PlayerGui["Survivor-mob"].Controls.crouch
+		local b = cr:IsA("GuiButton") and cr or cr.icon.Parent
+		for _, c in ipairs(getconnections(b.MouseButton1Click)) do
+			if c.Function then task.spawn(c.Function) end
 		end
-		return false
+	end
+
+	local function setCrouch(down)
+		if crouching == down then return end
+		if pcall(fire) then crouching = down end
+	end
+
+	local function register(tr, plr)
+		if ROLE_KILLER then return end
+		if not (alive and enabled) or active[tr] or not tr.IsPlaying then return end
+		local anim = tr.Animation
+		if not anim or anim.AnimationId:match("%d+") ~= DODGE_ID then return end
+		if distTo(plr.Character) > RANGE then return end
+		active[tr] = plr
+		setCrouch(true)
+	end
+
+	local function pollPlayer(plr)
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local animator = hum and hum:FindFirstChildOfClass("Animator")
+		if not animator or distTo(char) > RANGE then return end
+		for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
+			register(t, plr)
+		end
+	end
+
+	local function hookAnimator(an, plr)
+		if hooked[an] then return end
+		hooked[an] = true
+		bind(an.AnimationPlayed, function(t) register(t, plr) end)
+	end
+
+	local function hookChar(plr, char)
+		local hum = char:WaitForChild("Humanoid", 8)
+		if not hum or not alive then return end
+		local an = hum:FindFirstChildOfClass("Animator")
+		if an then hookAnimator(an, plr) end
+		bind(hum.ChildAdded, function(c)
+			if c:IsA("Animator") then hookAnimator(c, plr) end
+		end)
+	end
+
+	local function hookPlayer(plr)
+		if plr == LP then return end
+		if plr.Character then task.spawn(hookChar, plr, plr.Character) end
+		bind(plr.CharacterAdded, function(c) hookChar(plr, c) end)
+	end
+
+	local function reset()
+		table.clear(active)
+		setCrouch(false)
+	end
+
+	for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
+	bind(Players.PlayerAdded, hookPlayer)
+	bind(LP.CharacterAdded, function()
+		table.clear(active)
+		crouching = false
 	end)
-	return found
-end
 
-local function ADC_Release()
-	if ADC.IsCrouching then
-		ADC.IsCrouching = false
-		ADC_FireCrouch(false)
+	bind(RunService.RenderStepped, function()
+		if not enabled then return end
+		if ROLE_KILLER then reset(); return end
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LP then pollPlayer(p) end
+		end
+		for tr, plr in pairs(active) do
+			if not tr.IsPlaying or distTo(plr.Character) > RANGE then active[tr] = nil end
+		end
+		if next(active) == nil then setCrouch(false) end
+	end)
+
+	env.AutoDodgeStop = function()
+		alive, enabled = false, false
+		reset()
+		for _, c in ipairs(conns) do c:Disconnect() end
+		table.clear(conns)
 	end
+	pcall(function() gui.Destroying:Connect(env.AutoDodgeStop) end)
+
+	local Row_ADC = Add("Auto Dodge Crouch")
+	Row_ADC:Toggle(false, function(state)
+		enabled = state
+		if not state then reset() end
+	end)
+	Row_ADC:Stepper({ Min = 15, Max = 35, Step = 1, Default = 25 }, function(v) RANGE = v end)
 end
-
-local function ADC_Step()
-	if not ADC.Enabled then return end
-	if ROLE_KILLER then ADC_Release(); return end
-	local active = ADC_IsActive()
-	if active and not ADC.IsCrouching then
-		ADC.IsCrouching = true
-		ADC_FireCrouch(true)
-	elseif not active and ADC.IsCrouching then
-		ADC_Release()
-	end
-end
-
-local ADC_Row = Add("Auto Dodge Crouch")
-local ADC_Toggle = ADC_Row:Toggle(false, function(state)
-	ADC.Enabled = state
-	if ADC.Conn then ADC.Conn:Disconnect(); ADC.Conn = nil end
-	if state then
-		ADC.Conn = RunService.RenderStepped:Connect(function() pcall(ADC_Step) end)
-	else
-		ADC_Release()
-	end
-end)
-ADC_Toggle.Extras = { ADC_Row:Stepper({ Min = 15, Max = 35, Step = 1, Default = 25 }, function(v) ADC.Range = v end) }
-
 	-- ============================================================
 	-- 2. SELF HEAL (logic asli)
 	-- ============================================================
@@ -7754,11 +7771,10 @@ end)
 	end)
 	LF_Toggle.Extras = { LF_Row:Stepper({ Min = 40, Max = 140, Step = 1, Default = 70 }, function(v) LF.Value = v; if LF.Enabled then LF_Set(v) end end) }
 
-
 -- ============================================================
 -- 2. GENERATOR ESP + PROGRESS
 -- ============================================================
-local GE = { Enabled = false, Conns = {}, Objs = setmetatable({}, { __mode = "k" }), Screen = nil }
+local GE = { Enabled = false, Conns = {}, Objs = setmetatable({}, { __mode = "k" }) }
 local GE_CFG = {
 	OUTLINE = Color3.fromRGB(255, 255, 255),
 	TEXT = Color3.fromRGB(255, 255, 255),
@@ -7776,37 +7792,32 @@ local function GE_Progress(gen)
 	local v = gen:FindFirstChild("Progress", true) or gen:FindFirstChild("Repair", true) or gen:FindFirstChild("Charge", true)
 	if v and (v:IsA("NumberValue") or v:IsA("IntValue")) then return math.clamp(v.Value, 0, 100) end
 	local prompt = gen:FindFirstChildWhichIsA("ProximityPrompt", true)
-	if prompt and prompt.HoldDuration > 0 then local cur = prompt:GetAttribute("CurrentTime"); if cur then return math.floor((cur / prompt.HoldDuration) * 100) end end
+	if prompt and prompt.HoldDuration > 0 then
+		local cur = prompt:GetAttribute("CurrentTime")
+		if cur then return math.floor((cur / prompt.HoldDuration) * 100) end
+	end
 	local attr = gen:GetAttribute("Progress") or gen:GetAttribute("Repair") or gen:GetAttribute("RepairProgress")
 	if attr then return math.clamp(math.floor(attr), 0, 100) end
 	return nil
 end
 local function GE_IsGeneratorModel(obj)
 	if not obj:IsA("Model") then return false end
-	local nm = string.lower(obj.Name)
-	if nm ~= "generator" and string.sub(nm, 1, 9) ~= "generator" then return false end
-	local hasAttr = obj:GetAttribute("RepairProgress") ~= nil
+	if string.sub(string.lower(obj.Name), 1, 9) ~= "generator" then return false end
+	return obj:GetAttribute("RepairProgress") ~= nil
 		or obj:GetAttribute("ProgressRepair") ~= nil
 		or obj:GetAttribute("kickcount") ~= nil
 		or obj:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
-	if not hasAttr then return false end
-	return true
 end
 local function GE_Adornee(model)
-	local cands = {}
+	local top, topY = nil, -math.huge
 	for _, p in ipairs(model:GetDescendants()) do
-		if p:IsA("BasePart") and p.Transparency < 0.9 then
-			local owner = p:FindFirstAncestorOfClass("Model")
-			if owner == model then
-				local vol = p.Size.X * p.Size.Y * p.Size.Z
-				if vol < 5000 then table.insert(cands, p) end
+		if p:IsA("BasePart") and p.Transparency < 0.9 and p:FindFirstAncestorOfClass("Model") == model then
+			if p.Size.X * p.Size.Y * p.Size.Z < 5000 and p.Position.Y > topY then
+				top, topY = p, p.Position.Y
 			end
 		end
 	end
-	if #cands == 0 then return model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart") end
-	local top, topY = nil, -math.huge
-	for _, p in ipairs(cands) do if p.Position.Y > topY then topY = p.Position.Y; top = p end end
-	return top
+	return top or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 end
 local function GE_Cleanup(obj)
 	local o = GE.Objs[obj]
@@ -7815,24 +7826,10 @@ local function GE_Cleanup(obj)
 	pcall(function() o.hl:Destroy() end)
 	pcall(function() o.tag:Destroy() end)
 end
-local function GE_EnsureScreen()
-	if GE.Screen and GE.Screen.Parent then return GE.Screen end
-	local sg = Instance.new("ScreenGui")
-	sg.Name = "GenESP_Screen"
-	sg.ResetOnSpawn = false
-	sg.IgnoreGuiInset = true
-	sg.DisplayOrder = 5
-	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	pcall(function() if syn and syn.protect_gui then syn.protect_gui(sg) end end)
-	sg.Parent = parentGui
-	GE.Screen = sg
-	return sg
-end
 local function GE_Apply(obj)
 	if not GE_IsGeneratorModel(obj) then return end
 	GE_Cleanup(obj)
-
-	local adornee = GE_Adornee(obj) or obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+	local adornee = GE_Adornee(obj)
 	if not adornee then return end
 
 	local hl = Instance.new("Highlight")
@@ -7843,12 +7840,18 @@ local function GE_Apply(obj)
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = obj
 
-	local screen = GE_EnsureScreen()
+	local tag = Instance.new("BillboardGui")
+	tag.Name = "GenESP_Tag"
+	tag.Adornee = adornee
+	tag.Size = UDim2.fromOffset(80, GE_CFG.TEXT_SIZE + 4)
+	tag.SizeOffset = Vector2.new(0, 0.5)
+	tag.StudsOffsetWorldSpace = Vector3.new(0, adornee.Size.Y / 2 + 0.5, 0)
+	tag.AlwaysOnTop = true
+	tag.LightInfluence = 0
+	tag.MaxDistance = GE_CFG.MAX_DIST
+
 	local lbl = Instance.new("TextLabel")
-	lbl.Name = "GenESP_Tag"
-	lbl.AnchorPoint = Vector2.new(0.5, 1)
-	lbl.Size = UDim2.fromOffset(80, GE_CFG.TEXT_SIZE + 4)
-	lbl.Position = UDim2.fromOffset(0, 0)
+	lbl.Size = UDim2.fromScale(1, 1)
 	lbl.BackgroundTransparency = 1
 	lbl.RichText = true
 	lbl.Font = Enum.Font.GothamBold
@@ -7856,103 +7859,56 @@ local function GE_Apply(obj)
 	lbl.TextColor3 = GE_CFG.TEXT
 	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 	lbl.TextStrokeTransparency = 0.4
-	lbl.TextXAlignment = Enum.TextXAlignment.Center
-	lbl.TextYAlignment = Enum.TextYAlignment.Center
 	lbl.Text = "0%"
-	lbl.Visible = false
-	lbl.Parent = screen
-	local lbl_text = lbl
-	local tag = lbl
+	lbl.Parent = tag
+	tag.Parent = adornee
 
-	GE.Objs[obj] = { hl = hl, tag = tag, lbl = lbl, lbl_text = lbl_text, adornee = adornee }
+	GE.Objs[obj] = { hl = hl, tag = tag }
+	if shared.FluxSelfOccRegister then shared.FluxSelfOccRegister(tag) end
 
 	task.spawn(function()
 		local lastPct = -1
-		while GE.Enabled and obj and obj.Parent do
+		while GE.Enabled and gui.Parent and obj.Parent do
 			local o = GE.Objs[obj]
-			if not o or o.hl ~= hl or not hl.Parent then return end
-			if not GE_IsGeneratorModel(obj) then GE_Cleanup(obj); return end
-			local p = math.clamp(GE_Progress(obj) or 0, 0, 100)
-			local pct = math.floor(p + 0.5)
+			if not o or o.hl ~= hl then return end
+			if not hl.Parent or not tag.Parent then GE_Apply(obj); return end
+			local pct = math.floor(math.clamp(GE_Progress(obj) or 0, 0, 100) + 0.5)
 			if pct ~= lastPct then
 				lastPct = pct
-				local c = GE_Color(p / 100)
-				local hex = string.format("%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
-				lbl_text.Text = string.format('<font color="#%s">%d%%</font>', hex, pct)
+				local c = GE_Color(pct / 100)
+				lbl.Text = string.format('<font color="#%s">%d%%</font>', c:ToHex(), pct)
+				lbl.Visible = pct < 100
 				hl.FillTransparency = (pct >= 100) and 1 or 0.6
-				o.hide = (pct >= 100)
 			end
 			task.wait(0.15)
 		end
 		GE_Cleanup(obj)
 	end)
 end
-local function GE_ScanAll()
-	for _, o in ipairs(workspace:GetDescendants()) do
-		if o:IsA("Model") then GE_Apply(o) end
-	end
-end
 local function GE_ClearAll()
 	for obj in pairs(GE.Objs) do GE_Cleanup(obj) end
-	if GE.Screen then pcall(function() GE.Screen:Destroy() end); GE.Screen = nil end
-end
-local function GE_UpdateLabels()
-	if not gui.Parent then
-		for _, c in ipairs(GE.Conns) do pcall(function() c:Disconnect() end) end
-		GE.Conns = {}
-		GE.Enabled = false
-		GE_ClearAll()
-		return
-	end
-	local cam = workspace.CurrentCamera
-	if not cam then return end
-	for _, o in pairs(GE.Objs) do
-		local lbl = o.lbl
-		local ad = o.adornee
-		if lbl and lbl.Parent then
-			local show = false
-			if ad and ad.Parent and not o.hide then
-				local wp = ad.Position + Vector3.new(0, (ad.Size.Y / 2) + 0.5, 0)
-				local sp, onScreen = cam:WorldToViewportPoint(wp)
-				if onScreen and sp.Z > 0 and sp.Z <= GE_CFG.MAX_DIST then
-					lbl.Position = UDim2.fromOffset(math.floor(sp.X + 0.5), math.floor(sp.Y + 0.5))
-					show = true
-					local occ = shared.FluxSelfOcc
-					if occ and occ(wp) then show = false end
-				end
-			end
-			if lbl.Visible ~= show then lbl.Visible = show end
-		end
-	end
 end
 local GE_Row = Add("Generator Esp + Progress")
 local GE_Toggle = GE_Row:Toggle(false, function(state)
 	GE.Enabled = state
-	if state then
-		GE_ScanAll()
-		local geFrame = 0
-		table.insert(GE.Conns, RunService.RenderStepped:Connect(function()
-			geFrame = geFrame + 1
-			if geFrame % 3 == 0 then GE_UpdateLabels() end
-		end))
-		table.insert(GE.Conns, workspace.DescendantAdded:Connect(function(d)
-			if not d:IsA("Model") then return end -- PERF: jangan bikin thread untuk instance non-Model
-			task.wait(0.3)
-			if GE.Enabled then GE_Apply(d) end
-		end))
-	else
-		for _, c in ipairs(GE.Conns) do pcall(function() c:Disconnect() end) end
-		GE.Conns = {}
-		GE_ClearAll()
+	for _, c in ipairs(GE.Conns) do pcall(function() c:Disconnect() end) end
+	GE.Conns = {}
+	if not state then GE_ClearAll(); return end
+	for _, o in ipairs(workspace:GetDescendants()) do
+		if o:IsA("Model") then GE_Apply(o) end
 	end
+	table.insert(GE.Conns, workspace.DescendantAdded:Connect(function(d)
+		if not d:IsA("Model") then return end
+		task.wait(0.3)
+		if GE.Enabled then GE_Apply(d) end
+	end))
 end)
 GE_Toggle.Color = GE_Row:Color(GE_CFG.OUTLINE, function(c)
 	GE_CFG.OUTLINE = c
 	for _, o in pairs(GE.Objs) do
-	pcall(function() if o.hl and o.hl.Parent then o.hl.FillColor = c end end)
+		pcall(function() o.hl.FillColor = c end)
 	end
 end)
-
 
 -- ============================================================
 -- 15. SCP ESP
@@ -10392,7 +10348,7 @@ buildDone = true
 
 -- anti-block sudah di-merge ke atas (satu loop)
 
--- ===== ESP TIDAK TEMBUS KARAKTER SENDIRI (v3) =====
+-- ===== ESP TIDAK TEMBUS KARAKTER SENDIRI (v4) =====
 task.spawn(function()
 	local lp = Players.LocalPlayer
 	local mask, maskChar = nil, nil
@@ -10401,38 +10357,34 @@ task.spawn(function()
 	rayParams.IgnoreWater = true
 	local tracked = setmetatable({}, { __mode = "k" })
 	local hidden = setmetatable({}, { __mode = "k" })
-
-	local function clearMask()
-		if mask then pcall(function() mask:Destroy() end) end
-		mask = nil
-		maskChar = nil
-	end
+	local boxes = {}
 
 	local function applyMask(char)
-		clearMask()
+		if mask then pcall(function() mask:Destroy() end) end
+		mask, maskChar = nil, nil
 		if not char or not char.Parent then return end
 		local hl = Instance.new("Highlight")
 		hl.Name = "SelfMask"
 		hl.Adornee = char
 		hl.DepthMode = Enum.HighlightDepthMode.Occluded
-		hl.FillColor = Color3.fromRGB(0, 0, 0)
-		hl.OutlineColor = Color3.fromRGB(0, 0, 0)
 		hl.FillTransparency = 1
+		hl.OutlineColor = Color3.fromRGB(0, 0, 0)
 		hl.OutlineTransparency = 0.9999999
 		hl.Parent = char
-		mask = hl
-		maskChar = char
+		mask, maskChar = hl, char
+	end
+
+	local function firstPerson(char, cam)
+		local head = char:FindFirstChild("Head")
+		return head ~= nil and (cam.CFrame.Position - head.Position).Magnitude < 1.6
 	end
 
 	local function selfOccluded(pos)
 		local cam = workspace.CurrentCamera
 		local char = lp.Character
-		if not cam or not char or not char.Parent then return false end
-		local head = char:FindFirstChild("Head")
-		local camPos = cam.CFrame.Position
-		if head and (camPos - head.Position).Magnitude < 1.6 then return false end
+		if not cam or not char or not char.Parent or firstPerson(char, cam) then return false end
 		rayParams.FilterDescendantsInstances = { char }
-		local origin = camPos
+		local origin = cam.CFrame.Position
 		local dir = pos - origin
 		for _ = 1, 4 do
 			if dir.Magnitude < 0.1 then return false end
@@ -10446,60 +10398,57 @@ task.spawn(function()
 		end
 		return false
 	end
+
+	local function consider(d)
+		if d:IsA("BillboardGui") then tracked[d] = true end
+	end
+
 	shared.FluxSelfOcc = selfOccluded
-	-- fitur lain (mis. Window ESP) yang membuat adornment di luar PlayerGui/gui sendiri
-	-- bisa daftar manual lewat ini supaya ikut dicek tidak-tembus-badan-sendiri
 	shared.FluxSelfOccRegister = function(inst)
-		if inst then consider(inst) end
+		if not inst then return end
+		if inst:IsA("BoxHandleAdornment") then boxes[inst] = true else consider(inst) end
 	end
 
-	local function anchorPoint(inst)
-		local cam = workspace.CurrentCamera
-		local ad = inst.Adornee or inst.Parent
-		local p = nil
-		if ad then
-			if ad:IsA("Attachment") then
-				p = ad.WorldPosition
-			elseif ad:IsA("BasePart") then
-				p = ad.Position
-			elseif ad:IsA("Model") then
-				p = ad:GetPivot().Position
-			end
-		end
-		if not p then return nil end
-		return p + inst.StudsOffsetWorldSpace + cam.CFrame:VectorToWorldSpace(inst.StudsOffset)
-	end
-
-	-- semua titik sampel adornment harus tertutup badan baru disembunyikan
-	local function adornFullyOccluded(inst)
-		local ad = inst.Adornee
-		local cf = nil
-		if ad and ad:IsA("BasePart") then cf = ad.CFrame * inst.CFrame
-		elseif ad and ad:IsA("Model") then cf = ad:GetPivot() end
-		if not cf then return false end
-		local pts = { cf.Position }
-		if inst:IsA("BoxHandleAdornment") then
-			local h = inst.Size / 2
-			for sx = -1, 1, 2 do
-				for sy = -1, 1, 2 do
-					for sz = -1, 1, 2 do
-						pts[#pts + 1] = cf:PointToWorldSpace(Vector3.new(h.X * sx, h.Y * sy, h.Z * sz))
+	local function screenRect(cam, cf, size)
+		local x1, y1, z1 = math.huge, math.huge, math.huge
+		local x2, y2, z2 = -math.huge, -math.huge, -math.huge
+		for sx = -0.5, 0.5 do
+			for sy = -0.5, 0.5 do
+				for sz = -0.5, 0.5 do
+					local v = cam:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(size.X * sx, size.Y * sy, size.Z * sz)))
+					if v.Z > 0.1 then
+						x1, y1, z1 = math.min(x1, v.X), math.min(y1, v.Y), math.min(z1, v.Z)
+						x2, y2, z2 = math.max(x2, v.X), math.max(y2, v.Y), math.max(z2, v.Z)
 					end
 				end
 			end
 		end
-		for _, p in ipairs(pts) do
-			if not selfOccluded(p) then return false end
-		end
-		return true
+		if x1 == math.huge then return nil end
+		return x1, y1, x2, y2, z1, z2
 	end
 
-	local function consider(d)
-		if d:IsA("BillboardGui") then
-			tracked[d] = "B"
-		elseif d:IsA("BoxHandleAdornment") or d:IsA("SphereHandleAdornment") or d:IsA("CylinderHandleAdornment")
-			or d:IsA("ConeHandleAdornment") or d:IsA("LineHandleAdornment") then
-			tracked[d] = "A"
+	local function updateBoxes()
+		if next(boxes) == nil then return end
+		local cam = workspace.CurrentCamera
+		local char = lp.Character
+		if not cam then return end
+		local cx1, cy1, cx2, cy2, cz1
+		if char and char.Parent and not firstPerson(char, cam) then
+			local cf, size = char:GetBoundingBox()
+			cx1, cy1, cx2, cy2, cz1 = screenRect(cam, cf, size)
+		end
+		for box in pairs(boxes) do
+			local ad = box.Adornee
+			if not box.Parent or not ad then
+				boxes[box] = nil
+			else
+				local overlap = false
+				if cx1 then
+					local x1, y1, x2, y2, _, z2 = screenRect(cam, ad.CFrame * box.CFrame, box.Size)
+					overlap = x1 ~= nil and x1 < cx2 and x2 > cx1 and y1 < cy2 and y2 > cy1 and z2 > cz1
+				end
+				if box.AlwaysOnTop == overlap then box.AlwaysOnTop = not overlap end
+			end
 		end
 	end
 
@@ -10509,62 +10458,54 @@ task.spawn(function()
 		for _, d in ipairs(root:GetDescendants()) do consider(d) end
 		conns[#conns + 1] = root.DescendantAdded:Connect(consider)
 	end
-	-- hanya track gui sendiri, bukan seluruh workspace (terlalu berat)
-	pcall(function() if parentGui then watch(parentGui) end end)
+	pcall(function() watch(parentGui) end)
 	pcall(function() watch(lp:FindFirstChild("PlayerGui")) end)
 
-	local frame = 0
-	local occKeys = {}
-	local occList, occIdx = {}, 1
-	conns[#conns + 1] = RunService.RenderStepped:Connect(function()
-		frame = frame + 1
-		if frame % 6 ~= 0 then return end
-		-- round-robin 15 objek per tick: semua objek kebagian giliran (dulu yang lewat 15 pertama tidak pernah diproses)
-		if occIdx > #occList then
-			occList = {}
-			for k in pairs(tracked) do occList[#occList + 1] = k end
-			occIdx = 1
-		end
+	local function updateTag(inst)
 		local char = lp.Character
-		local lastIdx = math.min(occIdx + 14, #occList)
-		for li = occIdx, lastIdx do
-			local inst = occList[li]
-			local kind = tracked[inst]
-			if not kind then
-				-- sudah dihapus dari daftar
-			elseif not inst.Parent then
-				tracked[inst] = nil
-				hidden[inst] = nil
+		local ad = inst.Adornee or inst.Parent
+		local pos = nil
+		if ad then
+			if ad:IsA("Attachment") then pos = ad.WorldPosition
+			elseif ad:IsA("BasePart") then pos = ad.Position
+			elseif ad:IsA("Model") then pos = ad:GetPivot().Position end
+		end
+		local occ = false
+		if pos and inst.AlwaysOnTop and not (char and inst:IsDescendantOf(char)) then
+			local cam = workspace.CurrentCamera
+			occ = selfOccluded(pos + inst.StudsOffsetWorldSpace + cam.CFrame:VectorToWorldSpace(inst.StudsOffset))
+		end
+		if occ then
+			if not hidden[inst] and inst.Enabled then
+				hidden[inst] = true
+				inst.Enabled = false
+			end
+		elseif hidden[inst] then
+			hidden[inst] = nil
+			inst.Enabled = true
+		end
+	end
+
+	local frame = 0
+	local list, idx = {}, 1
+	conns[#conns + 1] = RunService.RenderStepped:Connect(function()
+		pcall(updateBoxes)
+		frame = frame + 1
+		if frame % 3 ~= 0 then return end
+		if idx > #list then
+			list, idx = {}, 1
+			for k in pairs(tracked) do list[#list + 1] = k end
+		end
+		local last = math.min(idx + 14, #list)
+		for i = idx, last do
+			local inst = list[i]
+			if inst.Parent then
+				pcall(updateTag, inst)
 			else
-				pcall(function()
-					local prop = (kind == "B") and "Enabled" or "Visible"
-					if not inst.AlwaysOnTop or (char and inst:IsDescendantOf(char)) then
-						if hidden[inst] then
-							hidden[inst] = nil
-							inst[prop] = true
-						end
-						return
-					end
-					local occ = false
-					if kind == "B" then
-						local pos = anchorPoint(inst)
-						occ = pos ~= nil and selfOccluded(pos)
-					else
-						occ = adornFullyOccluded(inst)
-					end
-					if occ then
-						if not hidden[inst] and inst[prop] == true then
-							hidden[inst] = true
-							inst[prop] = false
-						end
-					elseif hidden[inst] then
-						hidden[inst] = nil
-						inst[prop] = true
-					end
-				end)
+				tracked[inst], hidden[inst] = nil, nil
 			end
 		end
-		occIdx = lastIdx + 1
+		idx = last + 1
 	end)
 
 	conns[#conns + 1] = lp.CharacterAdded:Connect(function(char)
@@ -10577,24 +10518,17 @@ task.spawn(function()
 	while gui.Parent do
 		task.wait(1)
 		local char = lp.Character
-		if char and char.Parent then
-			if (not mask) or (not mask.Parent) or maskChar ~= char then
-				applyMask(char)
-			end
+		if char and char.Parent and (not mask or not mask.Parent or maskChar ~= char) then
+			applyMask(char)
 		end
 	end
 
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-	for inst in pairs(hidden) do
-		pcall(function()
-			if inst.Parent then
-				if inst:IsA("BillboardGui") then inst.Enabled = true else inst.Visible = true end
-			end
-		end)
-	end
+	for inst in pairs(hidden) do pcall(function() inst.Enabled = true end) end
+	for box in pairs(boxes) do pcall(function() box.AlwaysOnTop = true end) end
 	shared.FluxSelfOcc = nil
 	shared.FluxSelfOccRegister = nil
-	clearMask()
+	if mask then pcall(function() mask:Destroy() end) end
 end)
 
 -- ===== END BAGIAN 3/3 =====
