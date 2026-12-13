@@ -55,7 +55,6 @@ local ICONS = {
 }
 
 local SOUND_IDS = {
-	"rbxassetid://130785805",
 	"rbxassetid://6895079853",
 	"rbxasset://sounds/switch.wav",
 }
@@ -7209,66 +7208,99 @@ end)
 AR_Toggle.Extras = { AR_Drop, AR_Step }
 
 -- Camera DBD
+do
+	local LP = Players.LocalPlayer
+	local SMOOTH = { 0.29, 0.20, 0.12 }
+	local MAX_DIST = 30
+	local SNAP_DIST = 90
+	local VERTICAL = 0.35
+	local ZERO = Vector3.zero
+	local exp = math.exp
+	local PRE, POST = "FluxCameraDBDPre", "FluxCameraDBDPost"
 
-local CD = { Enabled = false, Level = 3, Bound = false, S1 = nil, S2 = nil, Char = nil }
-local CD_NAME = "FluxCameraDBD"
-local function CD_Speed()
-	return 3.2 * (1.4 ^ (CD.Level - 1))
-end
-local function CD_Unbind()
-	if CD.Bound then
-		pcall(function() RunService:UnbindFromRenderStep(CD_NAME) end)
-		CD.Bound = false
+	local enabled, level, weight = false, 1, 0
+	local filtered, lagged, vel = nil, nil, ZERO
+	local lastOffset, hasOffset = ZERO, false
+	local root
+
+	local function findRoot(c)
+		root = c and (c:FindFirstChild("HumanoidRootPart") or c:WaitForChild("HumanoidRootPart", 5) or c:FindFirstChild("Torso") or c:FindFirstChild("UpperTorso"))
+		filtered, lagged, vel = nil, nil, ZERO
 	end
-	CD.S1 = nil
-	CD.S2 = nil
-end
-local function CD_Frame(dt)
-	if ROLE_KILLER then CD.S1 = nil; CD.S2 = nil; return end -- otomatis tidak aktif saat Killer
-	local cam = workspace.CurrentCamera
-	local char = Players.LocalPlayer.Character
-	if not cam or not char then CD.S1 = nil; CD.S2 = nil; return end
-	local truePos = cam.CFrame.Position
-	if CD.Char ~= char or not CD.S1 or (CD.S2 - truePos).Magnitude > 25 then
-		CD.Char = char
-		CD.S1 = truePos
-		CD.S2 = truePos
-		return
+
+	track(LP.CharacterAdded:Connect(findRoot))
+	if LP.Character then task.spawn(findRoot, LP.Character) end
+
+	local function removeOffset()
+		if hasOffset then
+			hasOffset = false
+			local cam = workspace.CurrentCamera
+			if cam then cam.CFrame = cam.CFrame - lastOffset end
+			lastOffset = ZERO
+		end
 	end
-	local a = 1 - math.exp(-math.min(dt, 0.05) * CD_Speed())
-	CD.S1 = CD.S1 + (truePos - CD.S1) * a
-	CD.S2 = CD.S2 + (CD.S1 - CD.S2) * a
-	local lag = CD.S2 - truePos
-	local m = lag.Magnitude
-	if m < 0.01 then
-		CD.S1 = truePos
-		CD.S2 = truePos
-		return
+	local function unbind()
+		pcall(function() RunService:UnbindFromRenderStep(PRE) end)
+		pcall(function() RunService:UnbindFromRenderStep(POST) end)
 	end
-	if m > 6 then
-		lag = lag * (6 / m)
-		CD.S2 = truePos + lag
-	end
-	-- posisi digeser ke "masa lalu" (lag), rotasi tidak diubah; cam.Focus TIDAK disentuh sama sekali
-	cam.CFrame = cam.CFrame + lag
-end
-local function CD_Bind()
-	CD_Unbind()
-	local ok = pcall(function()
-		RunService:BindToRenderStep(CD_NAME, Enum.RenderPriority.Camera.Value + 1, function(dt)
-			pcall(CD_Frame, dt)
-		end)
+
+	unbind()
+	RunService:BindToRenderStep(PRE, Enum.RenderPriority.First.Value, removeOffset)
+	RunService:BindToRenderStep(POST, Enum.RenderPriority.Last.Value, function(dt)
+		local on = enabled and not ROLE_KILLER
+		if not on and weight == 0 then return end
+		if dt > 0.1 then dt = 0.1 end
+
+		weight = weight + ((on and 1 or 0) - weight) * (1 - exp(-8 * dt))
+		if not on and weight < 0.002 then
+			weight = 0
+			filtered, lagged, vel = nil, nil, ZERO
+			return
+		end
+
+		local cam = workspace.CurrentCamera
+		if not cam or not root or not root.Parent then
+			filtered, lagged, vel = nil, nil, ZERO
+			return
+		end
+
+		local pos = root.Position
+		if not filtered or (filtered - pos).Magnitude > SNAP_DIST then
+			filtered, lagged, vel = pos, pos, ZERO
+		end
+		filtered = filtered:Lerp(pos, 1 - exp(-45 * dt))
+
+		local omega = 2 / SMOOTH[level]
+		local x = omega * dt
+		local e = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+		local change = lagged - filtered
+		local temp = (vel + omega * change) * dt
+		vel = (vel - omega * temp) * e
+		lagged = filtered + (change + temp) * e
+
+		local off = lagged - filtered
+		off = Vector3.new(off.X, off.Y * VERTICAL, off.Z)
+		local mag = off.Magnitude
+		if mag > MAX_DIST then off = off * (MAX_DIST / mag) end
+		off = off * weight
+
+		cam.CFrame = cam.CFrame + off
+		lastOffset, hasOffset = off, true
 	end)
-	CD.Bound = ok
+
+	gui.Destroying:Connect(function()
+		unbind()
+		removeOffset()
+	end)
+
+	local CD_Row = Add("Camera DBD")
+	local CD_Toggle = CD_Row:Toggle(false, function(state)
+		enabled = state
+	end)
+	CD_Toggle.Extras = { CD_Row:Stepper({ Min = 1, Max = 3, Step = 1, Default = 1 }, function(v)
+		level = math.clamp(math.floor(v + 0.5), 1, 3)
+	end) }
 end
-local CD_Row = Add("Camera DBD")
-local CD_Toggle = CD_Row:Toggle(false, function(state)
-	CD.Enabled = state
-	if state then CD_Bind() else CD_Unbind() end
-end)
-CD_Toggle.Extras = { CD_Row:Stepper({ Min = 1, Max = 5, Step = 0.1, Decimals = 1, Default = 3 }, function(v)
-	CD.Level = v
-end) }
 
 
 	-- ============================================================
@@ -7484,7 +7516,7 @@ do
 			hl = Instance.new("Highlight")
 			hl.Name = "HookESP_Chams"
 			hl.FillTransparency = 0.60
-			hl.OutlineTransparency = 0
+			hl.OutlineTransparency = 1
 			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 			hl.Parent = HE_Folder()
 			HE.Objs[root] = hl
@@ -7637,7 +7669,7 @@ local function KE_Refresh(p)
 	hl.FillColor = KE.Color
 	hl.OutlineColor = KE.Color
 	hl.FillTransparency = 0.60
-	hl.OutlineTransparency = 0
+	hl.OutlineTransparency = 1
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = char
 
@@ -7753,8 +7785,8 @@ local GE_CFG = {
 	COL_START = Color3.fromRGB(235, 94, 40),
 	COL_MID = Color3.fromRGB(247, 197, 65),
 	COL_END = Color3.fromRGB(38, 194, 129),
-	W = 74,
-	H = 14,
+	W = 52,
+	H = 12,
 	MAX_DIST = 500,
 }
 local function GE_Color(p)
@@ -7809,18 +7841,17 @@ local function GE_Apply(obj)
 	local adornee = GE_Adornee(obj)
 	if not adornee then return end
 
-	local hl = make("Highlight", { Name = "GenESP_HL", Adornee = obj, FillColor = GE_CFG.COLOR, OutlineColor = GE_CFG.COLOR, FillTransparency = 0.6, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, obj)
+	local hl = make("Highlight", { Name = "GenESP_HL", Adornee = obj, FillColor = GE_CFG.COLOR, OutlineColor = GE_CFG.COLOR, FillTransparency = 0.6, OutlineTransparency = 1, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, obj)
 	local tag = make("BillboardGui", { Name = "GenESP_Tag", Adornee = adornee, Size = UDim2.fromOffset(GE_CFG.W + 4, GE_CFG.H + 4), SizeOffset = Vector2.new(0, 0.5), StudsOffsetWorldSpace = Vector3.new(0, adornee.Size.Y / 2 + 0.5, 0), AlwaysOnTop = true, LightInfluence = 0, MaxDistance = GE_CFG.MAX_DIST }, adornee)
-	local box = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(GE_CFG.W, GE_CFG.H), BackgroundTransparency = 1, BorderSizePixel = 0 }, tag)
-	corner(box, 3)
-	local line = stroke(box, GE_CFG.COL_START, 1.2)
-	local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = GE_CFG.COL_START, BorderSizePixel = 0 }, box)
-	corner(fill, 3)
-	local num = make("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, Text = "0%", TextSize = 11, TextColor3 = C.White, TextStrokeTransparency = 0.2, ZIndex = 2 }, box)
+	local box = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(GE_CFG.W, GE_CFG.H), BackgroundColor3 = C.Window, BorderSizePixel = 0 }, tag)
+	stroke(box, C.TabActive, 1).LineJoinMode = Enum.LineJoinMode.Miter
+	local rail = make("Frame", { Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundTransparency = 1, BorderSizePixel = 0 }, box)
+	local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = GE_CFG.COL_START:Lerp(C.Window, 0.55), BorderSizePixel = 0 }, rail)
+	local num = make("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, Text = "0%", TextSize = 9, TextColor3 = GE_CFG.COL_START, TextStrokeTransparency = 0.3, ZIndex = 2 }, box)
 	local sc = make("UIScale", {}, box)
 	UIS.bind(sc, 1)
 
-	GE.Objs[obj] = { hl = hl, tag = tag, box = box, fill = fill, line = line, num = num, sc = sc, pct = -1, k = 0, nextFind = 0 }
+	GE.Objs[obj] = { hl = hl, tag = tag, box = box, fill = fill, num = num, sc = sc, pct = -1, k = 0, nextFind = 0 }
 	if shared.FluxSelfOccRegister then shared.FluxSelfOccRegister(tag) end
 end
 local function GE_Step()
@@ -7840,8 +7871,8 @@ local function GE_Step()
 				o.pct = pct
 				local col = GE_Color(pct / 100)
 				o.num.Text = pct .. "%"
-				tw(o.fill, 0.15, { Size = UDim2.fromScale(pct / 100, 1), BackgroundColor3 = col })
-				tw(o.line, 0.15, { Color = col })
+				o.num.TextColor3 = col:Lerp(C.White, 0.2)
+				tw(o.fill, 0.15, { Size = UDim2.fromScale(pct / 100, 1), BackgroundColor3 = col:Lerp(C.Window, 0.55) })
 				o.box.Visible = pct < 100
 				o.hl.Enabled = pct < 100
 			end
@@ -7914,7 +7945,7 @@ local function SCPE_Check(model)
 	if not SCPE_IsSCP(model) then SCPE_Clear(model); return end
 	local hl = SCPE.Objs[model]
 	if hl and hl.Parent then return end
-	SCPE.Objs[model] = make("Highlight", { Name = "SCPESP_Chams", Adornee = model, FillColor = SCPE.Color, OutlineColor = SCPE.Color, FillTransparency = 0.6, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, model)
+	SCPE.Objs[model] = make("Highlight", { Name = "SCPESP_Chams", Adornee = model, FillColor = SCPE.Color, OutlineColor = SCPE.Color, FillTransparency = 0.6, OutlineTransparency = 1, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, model)
 end
 local function SCPE_Add(d)
 	if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") then
@@ -7970,7 +8001,7 @@ local function TRP_AddESP(obj)
 		if TRP.Tracked[parent] then return end
 		parent = parent.Parent
 	end
-	TRP.Tracked[obj] = make("Highlight", { Name = "Trap_ESP", FillColor = TRP.Color, OutlineColor = TRP.Color, FillTransparency = 0.6, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, obj)
+	TRP.Tracked[obj] = make("Highlight", { Name = "Trap_ESP", FillColor = TRP.Color, OutlineColor = TRP.Color, FillTransparency = 0.6, OutlineTransparency = 1, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, obj)
 end
 local function TRP_Remove(obj)
 	local hl = TRP.Tracked[obj]
@@ -8022,7 +8053,7 @@ end)
 	-- ============================================================
 	-- 8. PALLET ESP (fill solid ikut bentuk objek, abaikan nama berisi kata terlarang)
 	-- ============================================================
-	local PE = { Enabled = false, Objects = {}, Scanned = {}, Conns = {}, Color = Color3.fromRGB(190, 125, 65), ShowHL = true, FillTransparency = 0.60, OutlineTransparency = 0, Exclude = { "crate", "create" } }
+	local PE = { Enabled = false, Objects = {}, Scanned = {}, Conns = {}, Color = Color3.fromRGB(190, 125, 65), ShowHL = true, FillTransparency = 0.60, OutlineTransparency = 1, Exclude = { "crate", "create" } }
 	local function PE_Excluded(name)
 		local n = string.lower(name)
 		for _, w in ipairs(PE.Exclude) do
@@ -8103,52 +8134,22 @@ end)
 
 
 	-- ============================================================
-	-- 10. WINDOW ESP (kotak di part Bottom + outline, tidak tembus badan sendiri)
+	-- 10. WINDOW ESP (kotak di part Bottom, tidak tembus badan sendiri)
 	-- ============================================================
 	do
 		local WE = { Enabled = false, Objects = {}, Conns = {}, Color = Color3.fromRGB(255, 255, 255), Retry = setmetatable({}, { __mode = "k" }) }
-		local COLS, ROWS, LINE = 6, 8, 0.08
+		local COLS, ROWS = 8, 10
 
-		local function WE_Piece(o, list, size, offset, alpha, z)
-			local b = make("BoxHandleAdornment", { Name = "WinESP_Box", Adornee = o.bottom, Size = size, CFrame = CFrame.new(offset), Color3 = WE.Color, Transparency = alpha, AlwaysOnTop = true, ZIndex = z }, o.bottom)
-			list[#list + 1] = b
-			return b
-		end
-		local function WE_Axes(size)
-			if size.X <= size.Z then return Vector3.new(0, 0, 1), size.Z, size.X, Vector3.new(1, 0, 0) end
-			return Vector3.new(1, 0, 0), size.X, size.Z, Vector3.new(0, 0, 1)
-		end
-		local function WE_Build(o, list, cols, rows)
-			local size = o.bottom.Size + Vector3.new(0.15, 0.15, 0.15)
-			local u, width, depth, n = WE_Axes(size)
-			local v, height = Vector3.new(0, 1, 0), size.Y
-			local function sized(w, h, d) return u * w + v * h + n * d end
-			local cw, ch = width / cols, height / rows
-			for i = 1, cols do
-				for j = 1, rows do
-					WE_Piece(o, list, sized(cw, ch, depth), u * ((i - 0.5) * cw - width / 2) + v * ((j - 0.5) * ch - height / 2), 0.6, 4)
-				end
-			end
-			for side = -1, 1, 2 do
-				for i = 1, cols do
-					WE_Piece(o, list, sized(cw, LINE, LINE), u * ((i - 0.5) * cw - width / 2) + v * (side * height / 2), 0, 5)
-				end
-				for j = 1, rows do
-					WE_Piece(o, list, sized(LINE, ch, LINE), v * ((j - 0.5) * ch - height / 2) + u * (side * width / 2), 0, 5)
-				end
-			end
-		end
-		local function WE_Show(list, on)
-			for _, b in ipairs(list) do b.Visible = on end
+		local function WE_Box(bottom)
+			return make("BoxHandleAdornment", { Name = "WinESP_Fill", Adornee = bottom, Size = bottom.Size + Vector3.new(0.15, 0.15, 0.15), Color3 = WE.Color, Transparency = 0.6, AlwaysOnTop = true, ZIndex = 5 }, bottom)
 		end
 		local function WE_Remove(win)
 			local o = WE.Objects[win]
 			if not o then return end
 			WE.Objects[win] = nil
 			pcall(function() o.conn:Disconnect() end)
-			for _, list in ipairs({ o.solid, o.split }) do
-				for _, b in ipairs(list) do pcall(function() b:Destroy() end) end
-			end
+			pcall(function() o.solid:Destroy() end)
+			for _, b in ipairs(o.pool) do pcall(function() b:Destroy() end) end
 		end
 		local function WE_Handle(child)
 			if not WE.Enabled or child.Name ~= "VaultTrigger" then return end
@@ -8165,12 +8166,71 @@ end)
 				if not child:IsA("BasePart") then return end
 				bottom = child
 			end
-			local o = { bottom = bottom, solid = {}, split = {}, splitting = false }
-			WE_Build(o, o.solid, 1, 1)
+			local o = { bottom = bottom, solid = WE_Box(bottom), pool = {}, used = 0 }
 			o.conn = win.AncestryChanged:Connect(function()
 				if not win:IsDescendantOf(workspace) then WE_Remove(win) end
 			end)
 			WE.Objects[win] = o
+		end
+		local function WE_Full(o)
+			o.solid.Visible = true
+			for i = 1, o.used do o.pool[i].Visible = false end
+			o.used = 0
+		end
+		-- sel yang tidak ketutup badan digabung jadi persegi besar, jadi tidak ada garis kotak-kotak
+		local function WE_Cut(o, cam, occ)
+			local cf, size = o.bottom.CFrame, o.bottom.Size + Vector3.new(0.15, 0.15, 0.15)
+			local thinX = size.X <= size.Z
+			local u = thinX and Vector3.new(0, 0, 1) or Vector3.new(1, 0, 0)
+			local n = thinX and Vector3.new(1, 0, 0) or Vector3.new(0, 0, 1)
+			local v = Vector3.new(0, 1, 0)
+			local width, depth = thinX and size.Z or size.X, thinX and size.X or size.Z
+			local side = cf:PointToObjectSpace(cam.CFrame.Position):Dot(n) >= 0 and 1 or -1
+			local face = n * (side * depth / 2)
+			local cw, ch = width / COLS, size.Y / ROWS
+			local open, hidden = {}, false
+			for j = 0, ROWS - 1 do
+				for i = 0, COLS - 1 do
+					local p = face + u * ((i + 0.5) * cw - width / 2) + v * ((j + 0.5) * ch - size.Y / 2)
+					local free = not occ(cf:PointToWorldSpace(p))
+					open[j * COLS + i] = free
+					if not free then hidden = true end
+				end
+			end
+			if not hidden then WE_Full(o); return end
+			o.solid.Visible = false
+			local count = 0
+			for j = 0, ROWS - 1 do
+				for i = 0, COLS - 1 do
+					if open[j * COLS + i] then
+						local w, h = 1, 1
+						while i + w < COLS and open[j * COLS + i + w] do w = w + 1 end
+						while j + h < ROWS do
+							local all = true
+							for k = i, i + w - 1 do
+								if not open[(j + h) * COLS + k] then all = false; break end
+							end
+							if not all then break end
+							h = h + 1
+						end
+						for y = j, j + h - 1 do
+							for x = i, i + w - 1 do open[y * COLS + x] = false end
+						end
+						count = count + 1
+						local b = o.pool[count]
+						if not b then
+							b = WE_Box(o.bottom)
+							o.pool[count] = b
+						end
+						b.Size = u * (w * cw) + v * (h * ch) + n * 0.02
+						b.CFrame = CFrame.new(face + u * ((i + w / 2) * cw - width / 2) + v * ((j + h / 2) * ch - size.Y / 2))
+						b.Color3 = WE.Color
+						b.Visible = true
+					end
+				end
+			end
+			for i = count + 1, o.used do o.pool[i].Visible = false end
+			o.used = count
 		end
 		local function WE_Rect(cam, cf, size)
 			local x1, y1, z1 = math.huge, math.huge, math.huge
@@ -8207,17 +8267,10 @@ end)
 						local x1, y1, x2, y2, _, z2 = WE_Rect(cam, o.bottom.CFrame, o.bottom.Size)
 						overlap = x1 < cx2 and x2 > cx1 and y1 < cy2 and y2 > cy1 and z2 > cz1
 					end
-					if overlap ~= o.splitting then
-						o.splitting = overlap
-						if overlap and #o.split == 0 then WE_Build(o, o.split, COLS, ROWS) end
-						WE_Show(o.split, overlap)
-						WE_Show(o.solid, not overlap)
-					end
 					if overlap then
-						local cf = o.bottom.CFrame
-						for _, b in ipairs(o.split) do
-							b.Visible = not occ(cf:PointToWorldSpace(b.CFrame.Position))
-						end
+						WE_Cut(o, cam, occ)
+					elseif not o.solid.Visible then
+						WE_Full(o)
 					end
 				end
 			end
@@ -8252,8 +8305,8 @@ end)
 		WE_Toggle.Color = WE_Row:Color(WE.Color, function(c)
 			WE.Color = c
 			for _, o in pairs(WE.Objects) do
-				for _, b in ipairs(o.solid) do b.Color3 = c end
-				for _, b in ipairs(o.split) do b.Color3 = c end
+				o.solid.Color3 = c
+				for _, b in ipairs(o.pool) do b.Color3 = c end
 			end
 		end)
 	end
@@ -8988,7 +9041,7 @@ local function SE_RefreshHighlight(p)
 	hl.FillColor = SE.Color
 	hl.OutlineColor = SE.Color
 	hl.FillTransparency = 0.60
-	hl.OutlineTransparency = 0
+	hl.OutlineTransparency = 1
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = char
 
