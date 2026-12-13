@@ -2296,6 +2296,99 @@ do
 end
 
 -- ============================================================
+-- ANIM WATCH (satu pemantau animasi untuk Auto Parry + Auto Dodge)
+-- ============================================================
+local AnimWatch = {}
+do
+	local LP = Players.LocalPlayer
+	local subs, conns, acc = {}, {}, 0
+	local playing = {}
+	local hooked = setmetatable({}, { __mode = "k" })
+
+	local function bind(signal, fn)
+		conns[#conns + 1] = signal:Connect(fn)
+	end
+	function AnimWatch.Dist(char)
+		local a = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+		local b = char and char:FindFirstChild("HumanoidRootPart")
+		return a and b and (a.Position - b.Position).Magnitude or math.huge
+	end
+	local function add(tr, plr)
+		if playing[tr] or not tr.IsPlaying then return end
+		local anim = tr.Animation
+		local id = anim and anim.AnimationId:match("%d+")
+		if not id then return end
+		for _, s in ipairs(subs) do
+			if s.ids[id] then playing[tr] = { plr = plr, id = id }; return end
+		end
+	end
+	local function hookAnimator(an, plr)
+		if hooked[an] then return end
+		hooked[an] = true
+		bind(an.AnimationPlayed, function(t) add(t, plr) end)
+	end
+	local function hookChar(plr, char)
+		local hum = char:WaitForChild("Humanoid", 8)
+		if not hum then return end
+		local an = hum:FindFirstChildOfClass("Animator")
+		if an then hookAnimator(an, plr) end
+		bind(hum.ChildAdded, function(c)
+			if c:IsA("Animator") then hookAnimator(c, plr) end
+		end)
+	end
+	local function hookPlayer(plr)
+		if plr == LP then return end
+		if plr.Character then task.spawn(hookChar, plr, plr.Character) end
+		bind(plr.CharacterAdded, function(c) hookChar(plr, c) end)
+	end
+	local function backupScan()
+		for _, p in ipairs(Players:GetPlayers()) do
+			local char = p ~= LP and p.Character
+			if char and AnimWatch.Dist(char) <= 40 then
+				local hum = char:FindFirstChildOfClass("Humanoid")
+				local an = hum and hum:FindFirstChildOfClass("Animator")
+				if an then
+					for _, t in ipairs(an:GetPlayingAnimationTracks()) do add(t, p) end
+				end
+			end
+		end
+	end
+
+	function AnimWatch.Add(sub)
+		subs[#subs + 1] = sub
+	end
+
+	for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
+	bind(Players.PlayerAdded, hookPlayer)
+	bind(RunService.RenderStepped, function(dt)
+		local any = false
+		for _, s in ipairs(subs) do
+			if s.on() then any = true end
+		end
+		if any then
+			acc = acc + dt
+			if acc >= 0.1 then acc = 0; backupScan() end
+		end
+		for tr, info in pairs(playing) do
+			if not tr.IsPlaying then
+				playing[tr] = nil
+			else
+				for _, s in ipairs(subs) do
+					if s.ids[info.id] and s.on() then s.hit(tr, info.plr, info.id) end
+				end
+			end
+		end
+		for _, s in ipairs(subs) do
+			if s.tick then s.tick() end
+		end
+	end)
+	gui.Destroying:Connect(function()
+		for _, c in ipairs(conns) do c:Disconnect() end
+		table.clear(playing)
+	end)
+end
+
+-- ============================================================
 -- 7. AUTO PARRY (v2: baca ID animasi saja, tanpa deteksi killer)
 -- ============================================================
 do
@@ -2345,16 +2438,6 @@ do
 
 	local alive, enabled = true, false
 	local tracked = setmetatable({}, { __mode = "k" })
-	local hooked = setmetatable({}, { __mode = "k" })
-
-	local function root(char)
-		return char and char:FindFirstChild("HumanoidRootPart")
-	end
-
-	local function distTo(char)
-		local a, b = root(LP.Character), root(char)
-		return a and b and (a.Position - b.Position).Magnitude or math.huge
-	end
 
 	local function fire()
 		local pg = LP:FindFirstChild("PlayerGui")
@@ -2430,62 +2513,17 @@ do
 		return not iconDimmed()
 	end
 
-	local function register(track, plr)
-	    if ROLE_KILLER then return end
-		if not (alive and enabled) or tracked[track] or not track.IsPlaying then return end
-		local anim = track.Animation
-		local id = anim and anim.AnimationId:match("%d+")
-		local label = id and known[id]
-		if not label then return end
-		if distTo(plr.Character) > (SPECIAL_RANGE[id] or RANGE) then return end
-
-		if not canParry() then return end
-		tracked[track] = true
-		track.Stopped:Once(function() tracked[track] = nil end)
-		fire()
-	end
-
-	local function pollPlayer(plr)
-		local char = plr.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local animator = hum and hum:FindFirstChildOfClass("Animator")
-		if not animator or distTo(char) > 14 then return end
-		for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
-			register(t, plr)
-		end
-	end
-
-	local function hookAnimator(an, plr)
-		if hooked[an] then return end
-		hooked[an] = true
-		an.AnimationPlayed:Connect(function(t) register(t, plr) end)
-	end
-
-	local function hookChar(plr, char)
-		local hum = char:WaitForChild("Humanoid", 8)
-		if not hum then return end
-		local an = hum:FindFirstChildOfClass("Animator")
-		if an then hookAnimator(an, plr) end
-		hum.ChildAdded:Connect(function(c)
-			if c:IsA("Animator") then hookAnimator(c, plr) end
-		end)
-	end
-
-	local function hookPlayer(plr)
-		if plr == LP then return end
-		if plr.Character then task.spawn(hookChar, plr, plr.Character) end
-		plr.CharacterAdded:Connect(function(c) hookChar(plr, c) end)
-	end
-
-	for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
-	local addConn = Players.PlayerAdded:Connect(hookPlayer)
-
-		local hb = RunService.RenderStepped:Connect(function()
-		if not enabled then return end
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= LP then pollPlayer(p) end
-		end
-	end)
+	AnimWatch.Add({
+		ids = known,
+		on = function() return alive and enabled and not ROLE_KILLER end,
+		hit = function(tr, plr, id)
+			if tracked[tr] or AnimWatch.Dist(plr.Character) > (SPECIAL_RANGE[id] or RANGE) then return end
+			if not canParry() then return end
+			tracked[tr] = true
+			tr.Stopped:Once(function() tracked[tr] = nil end)
+			fire()
+		end,
+	})
 
 	local Ring = { Circle = true, Color = Color3.fromRGB(255, 255, 255), Folder = nil, Parts = nil, RayParams = nil, RayChar = nil }
 	local function AP_DestroyRing()
@@ -2566,8 +2604,6 @@ do
 
 	env.SpyRangeStop = function()
 		alive = false
-		hb:Disconnect()
-		addConn:Disconnect()
 		ringConn:Disconnect()
 		AP_DestroyRing()
 	end
@@ -2974,25 +3010,9 @@ do
 	local LP = Players.LocalPlayer
 	local DODGE_ID = "109126228335696"
 	local RANGE = 25
-
-	local env = getgenv and getgenv() or _G
-	if env.AutoDodgeStop then pcall(env.AutoDodgeStop) end
-
-	local alive, enabled, crouching = true, false, false
+	local enabled, crouching = false, false
 	local active = {}
-	local hooked = setmetatable({}, { __mode = "k" })
-	local conns = {}
 
-	local function bind(signal, fn)
-		conns[#conns + 1] = signal:Connect(fn)
-	end
-	local function root(char)
-		return char and char:FindFirstChild("HumanoidRootPart")
-	end
-	local function distTo(char)
-		local a, b = root(LP.Character), root(char)
-		return a and b and (a.Position - b.Position).Magnitude or math.huge
-	end
 	local function fire()
 		local cr = LP.PlayerGui["Survivor-mob"].Controls.crouch
 		local b = cr:IsA("GuiButton") and cr or cr.icon.Parent
@@ -3004,71 +3024,32 @@ do
 		if crouching == down then return end
 		if pcall(fire) then crouching = down end
 	end
-	local function register(tr, plr)
-		if ROLE_KILLER then return end
-		if not (alive and enabled) or active[tr] or not tr.IsPlaying then return end
-		local anim = tr.Animation
-		if not anim or anim.AnimationId:match("%d+") ~= DODGE_ID then return end
-		if distTo(plr.Character) > RANGE then return end
-		active[tr] = plr
-		setCrouch(true)
-	end
-	local function pollPlayer(plr)
-		local char = plr.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local animator = hum and hum:FindFirstChildOfClass("Animator")
-		if not animator or distTo(char) > RANGE then return end
-		for _, t in ipairs(animator:GetPlayingAnimationTracks()) do register(t, plr) end
-	end
-	local function hookAnimator(an, plr)
-		if hooked[an] then return end
-		hooked[an] = true
-		bind(an.AnimationPlayed, function(t) register(t, plr) end)
-	end
-	local function hookChar(plr, char)
-		local hum = char:WaitForChild("Humanoid", 8)
-		if not hum or not alive then return end
-		local an = hum:FindFirstChildOfClass("Animator")
-		if an then hookAnimator(an, plr) end
-		bind(hum.ChildAdded, function(c)
-			if c:IsA("Animator") then hookAnimator(c, plr) end
-		end)
-	end
-	local function hookPlayer(plr)
-		if plr == LP then return end
-		if plr.Character then task.spawn(hookChar, plr, plr.Character) end
-		bind(plr.CharacterAdded, function(c) hookChar(plr, c) end)
-	end
 	local function reset()
 		table.clear(active)
 		setCrouch(false)
 	end
 
-	for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
-	bind(Players.PlayerAdded, hookPlayer)
-	bind(LP.CharacterAdded, function()
+	AnimWatch.Add({
+		ids = { [DODGE_ID] = true },
+		on = function() return enabled and not ROLE_KILLER end,
+		hit = function(tr, plr)
+			if AnimWatch.Dist(plr.Character) > RANGE then return end
+			active[tr] = plr
+			setCrouch(true)
+		end,
+		tick = function()
+			if not crouching and next(active) == nil then return end
+			if not enabled or ROLE_KILLER then reset(); return end
+			for tr, plr in pairs(active) do
+				if not tr.IsPlaying or AnimWatch.Dist(plr.Character) > RANGE then active[tr] = nil end
+			end
+			if next(active) == nil then setCrouch(false) end
+		end,
+	})
+	LP.CharacterAdded:Connect(function()
 		table.clear(active)
 		crouching = false
 	end)
-	bind(RunService.RenderStepped, function()
-		if not enabled then return end
-		if ROLE_KILLER then reset(); return end
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= LP then pollPlayer(p) end
-		end
-		for tr, plr in pairs(active) do
-			if not tr.IsPlaying or distTo(plr.Character) > RANGE then active[tr] = nil end
-		end
-		if next(active) == nil then setCrouch(false) end
-	end)
-
-	env.AutoDodgeStop = function()
-		alive, enabled = false, false
-		reset()
-		for _, c in ipairs(conns) do c:Disconnect() end
-		table.clear(conns)
-	end
-	pcall(function() gui.Destroying:Connect(env.AutoDodgeStop) end)
 
 	local Row_ADC = Add("Auto Dodge Crouch")
 	Row_ADC:Toggle(false, function(state)
@@ -7552,7 +7533,7 @@ do
 						lastScan = 0
 					end
 					local now = os.clock()
-					if map and now - lastScan >= 5 then
+					if map and now - lastScan >= 30 then
 						lastScan = now
 						for _, inst in ipairs(map:GetDescendants()) do
 							if inst:IsA("Model") and inst.Name:lower() == "hook" then
@@ -7766,31 +7747,35 @@ end)
 -- ============================================================
 -- 2. GENERATOR ESP + PROGRESS
 -- ============================================================
-local GE = { Enabled = false, Conns = {}, Objs = setmetatable({}, { __mode = "k" }) }
+local GE = { Enabled = false, Conns = {}, Objs = {}, Token = 0 }
 local GE_CFG = {
 	COLOR = Color3.fromRGB(255, 255, 255),
 	COL_START = Color3.fromRGB(235, 94, 40),
 	COL_MID = Color3.fromRGB(247, 197, 65),
 	COL_END = Color3.fromRGB(38, 194, 129),
-	W = 62,
-	H = 24,
+	W = 74,
+	H = 14,
 	MAX_DIST = 500,
 }
 local function GE_Color(p)
 	if p < 0.5 then return GE_CFG.COL_START:Lerp(GE_CFG.COL_MID, p * 2) end
 	return GE_CFG.COL_MID:Lerp(GE_CFG.COL_END, (p - 0.5) * 2)
 end
-local function GE_Progress(gen)
-	local v = gen:FindFirstChild("Progress", true) or gen:FindFirstChild("Repair", true) or gen:FindFirstChild("Charge", true)
-	if v and (v:IsA("NumberValue") or v:IsA("IntValue")) then return math.clamp(v.Value, 0, 100) end
-	local prompt = gen:FindFirstChildWhichIsA("ProximityPrompt", true)
-	if prompt and prompt.HoldDuration > 0 then
-		local cur = prompt:GetAttribute("CurrentTime")
-		if cur then return math.floor((cur / prompt.HoldDuration) * 100) end
+local function GE_Progress(gen, o)
+	local v = o.value
+	if not (v and v.Parent) and os.clock() >= o.nextFind then
+		o.nextFind = os.clock() + 2
+		v = gen:FindFirstChild("Progress", true) or gen:FindFirstChild("Repair", true) or gen:FindFirstChild("Charge", true)
+		o.value = v
+		o.prompt = gen:FindFirstChildWhichIsA("ProximityPrompt", true)
 	end
-	local attr = gen:GetAttribute("Progress") or gen:GetAttribute("Repair") or gen:GetAttribute("RepairProgress")
-	if attr then return math.clamp(math.floor(attr), 0, 100) end
-	return nil
+	if v and v.Parent and (v:IsA("NumberValue") or v:IsA("IntValue")) then return v.Value end
+	local prompt = o.prompt
+	if prompt and prompt.Parent and prompt.HoldDuration > 0 then
+		local cur = prompt:GetAttribute("CurrentTime")
+		if cur then return (cur / prompt.HoldDuration) * 100 end
+	end
+	return tonumber(gen:GetAttribute("Progress") or gen:GetAttribute("Repair") or gen:GetAttribute("RepairProgress")) or 0
 end
 local function GE_IsGeneratorModel(obj)
 	if not obj:IsA("Model") then return false end
@@ -7819,75 +7804,84 @@ local function GE_Cleanup(obj)
 	pcall(function() o.tag:Destroy() end)
 end
 local function GE_Apply(obj)
-	if not GE_IsGeneratorModel(obj) then return end
+	if not GE.Enabled or not GE_IsGeneratorModel(obj) then return end
 	GE_Cleanup(obj)
 	local adornee = GE_Adornee(obj)
 	if not adornee then return end
 
 	local hl = make("Highlight", { Name = "GenESP_HL", Adornee = obj, FillColor = GE_CFG.COLOR, OutlineColor = GE_CFG.COLOR, FillTransparency = 0.6, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, obj)
-
-	local tag = make("BillboardGui", { Name = "GenESP_Tag", Adornee = adornee, Size = UDim2.fromOffset(GE_CFG.W, GE_CFG.H), SizeOffset = Vector2.new(0, 0.5), StudsOffsetWorldSpace = Vector3.new(0, adornee.Size.Y / 2 + 0.5, 0), AlwaysOnTop = true, LightInfluence = 0, MaxDistance = GE_CFG.MAX_DIST }, adornee)
-	local box = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(GE_CFG.W - 4, GE_CFG.H - 2), BackgroundColor3 = C.Window, BackgroundTransparency = 0.15, BorderSizePixel = 0 }, tag)
-	corner(box, 5)
-	local boxStroke = stroke(box, GE_CFG.COL_START, 1.2)
-	local num = make("TextLabel", { Position = UDim2.fromOffset(0, 1), Size = UDim2.new(1, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, Text = "0%", TextSize = 11, TextColor3 = C.White }, box)
-	local rail = make("Frame", { Position = UDim2.new(0, 5, 1, -7), Size = UDim2.new(1, -10, 0, 4), BackgroundColor3 = C.ButtonHover, BorderSizePixel = 0 }, box)
-	corner(rail, 99)
-	local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = GE_CFG.COL_START, BorderSizePixel = 0 }, rail)
-	corner(fill, 99)
+	local tag = make("BillboardGui", { Name = "GenESP_Tag", Adornee = adornee, Size = UDim2.fromOffset(GE_CFG.W + 4, GE_CFG.H + 4), SizeOffset = Vector2.new(0, 0.5), StudsOffsetWorldSpace = Vector3.new(0, adornee.Size.Y / 2 + 0.5, 0), AlwaysOnTop = true, LightInfluence = 0, MaxDistance = GE_CFG.MAX_DIST }, adornee)
+	local box = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(GE_CFG.W, GE_CFG.H), BackgroundTransparency = 1, BorderSizePixel = 0 }, tag)
+	corner(box, 3)
+	local line = stroke(box, GE_CFG.COL_START, 1.2)
+	local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = GE_CFG.COL_START, BorderSizePixel = 0 }, box)
+	corner(fill, 3)
+	local num = make("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, Text = "0%", TextSize = 11, TextColor3 = C.White, TextStrokeTransparency = 0.2, ZIndex = 2 }, box)
 	local sc = make("UIScale", {}, box)
 	UIS.bind(sc, 1)
 
-	GE.Objs[obj] = { hl = hl, tag = tag }
+	GE.Objs[obj] = { hl = hl, tag = tag, box = box, fill = fill, line = line, num = num, sc = sc, pct = -1, k = 0, nextFind = 0 }
 	if shared.FluxSelfOccRegister then shared.FluxSelfOccRegister(tag) end
-
-	task.spawn(function()
-		local lastPct = -1
-		while GE.Enabled and gui.Parent and obj.Parent do
-			local o = GE.Objs[obj]
-			if not o or o.hl ~= hl then return end
-			if not hl.Parent or not tag.Parent then GE_Cleanup(obj); GE_Apply(obj); return end
-			tag.Size = UDim2.fromOffset(GE_CFG.W * sc.Scale, GE_CFG.H * sc.Scale)
-			local pct = math.floor(math.clamp(GE_Progress(obj) or 0, 0, 100) + 0.5)
-			if pct ~= lastPct then
-				lastPct = pct
-				local col = GE_Color(pct / 100)
-				num.Text = pct .. "%"
-				tw(fill, 0.15, { Size = UDim2.fromScale(pct / 100, 1), BackgroundColor3 = col })
-				tw(boxStroke, 0.15, { Color = col })
-				box.Visible = pct < 100
-				hl.Enabled = pct < 100
-			end
-			task.wait(0.15)
-		end
-		GE_Cleanup(obj)
-	end)
 end
-local function GE_ClearAll()
+local function GE_Step()
+	for obj, o in pairs(GE.Objs) do
+		if not obj.Parent then
+			GE_Cleanup(obj)
+		elseif not o.hl.Parent or not o.tag.Parent then
+			GE_Cleanup(obj)
+			GE_Apply(obj)
+		else
+			if o.k ~= o.sc.Scale then
+				o.k = o.sc.Scale
+				o.tag.Size = UDim2.fromOffset((GE_CFG.W + 4) * o.k, (GE_CFG.H + 4) * o.k)
+			end
+			local pct = math.floor(math.clamp(GE_Progress(obj, o), 0, 100) + 0.5)
+			if pct ~= o.pct then
+				o.pct = pct
+				local col = GE_Color(pct / 100)
+				o.num.Text = pct .. "%"
+				tw(o.fill, 0.15, { Size = UDim2.fromScale(pct / 100, 1), BackgroundColor3 = col })
+				tw(o.line, 0.15, { Color = col })
+				o.box.Visible = pct < 100
+				o.hl.Enabled = pct < 100
+			end
+		end
+	end
+end
+local function GE_Stop()
+	GE.Token = GE.Token + 1
+	for _, c in ipairs(GE.Conns) do pcall(function() c:Disconnect() end) end
+	GE.Conns = {}
 	for obj in pairs(GE.Objs) do GE_Cleanup(obj) end
 end
 local GE_Row = Add("Generator Esp + Progress")
 local GE_Toggle = GE_Row:Toggle(false, function(state)
+	GE_Stop()
 	GE.Enabled = state
-	for _, c in ipairs(GE.Conns) do pcall(function() c:Disconnect() end) end
-	GE.Conns = {}
-	if not state then GE_ClearAll(); return end
-	for _, o in ipairs(workspace:GetDescendants()) do
-		if o:IsA("Model") then GE_Apply(o) end
-	end
+	if not state then return end
+	local my = GE.Token
 	table.insert(GE.Conns, workspace.DescendantAdded:Connect(function(d)
-		if not d:IsA("Model") then return end
+		if not d:IsA("Model") or string.sub(string.lower(d.Name), 1, 9) ~= "generator" then return end
 		task.wait(0.3)
-		if GE.Enabled then GE_Apply(d) end
+		if GE.Token == my then GE_Apply(d) end
 	end))
+	task.spawn(function()
+		for i, d in ipairs(workspace:GetDescendants()) do
+			if GE.Token ~= my then return end
+			if d:IsA("Model") then GE_Apply(d) end
+			if i % 600 == 0 then task.wait() end
+		end
+		while GE.Token == my and gui.Parent do
+			pcall(GE_Step)
+			task.wait(0.15)
+		end
+	end)
 end)
 GE_Toggle.Color = GE_Row:Color(GE_CFG.COLOR, function(c)
 	GE_CFG.COLOR = c
 	for _, o in pairs(GE.Objs) do
-		pcall(function()
-			o.hl.FillColor = c
-			o.hl.OutlineColor = c
-		end)
+		o.hl.FillColor = c
+		o.hl.OutlineColor = c
 	end
 end)
 
@@ -7895,111 +7889,71 @@ end)
 -- ============================================================
 -- 15. SCP ESP
 -- ============================================================
-local SCPE = {
-	Enabled = false,
-	Conns = {},
-	Color = Color3.fromRGB(160, 60, 220),
-	Objs = setmetatable({}, { __mode = "k" }),
-	Watchdog = nil,
-}
+local SCPE = { Enabled = false, Conns = {}, Color = Color3.fromRGB(160, 60, 220), Objs = {}, Cands = {}, Token = 0 }
 
 local function SCPE_IsSCP(model)
-	if not model or not model:IsA("Model") then return false end
-	if Players:GetPlayerFromCharacter(model) then return false end
 	if not model:IsDescendantOf(workspace) then return false end
+	if Players:GetPlayerFromCharacter(model) then return false end
 	local hum = model:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.Health <= 0 then return false end
 	if not model:FindFirstChild("HumanoidRootPart") then return false end
-	local attrs = model:GetAttributes()
-	if next(attrs) ~= nil then return true end
-	if model:GetAttribute("CorpseCreated0492") ~= nil then return true end
-	return false
+	return next(model:GetAttributes()) ~= nil
 end
-
 local function SCPE_Clear(model)
-	local o = SCPE.Objs[model]
-	if not o then return end
+	local hl = SCPE.Objs[model]
+	if not hl then return end
 	SCPE.Objs[model] = nil
-	pcall(function() o.hl:Destroy() end)
+	pcall(function() hl:Destroy() end)
 end
-
-local function SCPE_Apply(model)
-	if not SCPE_IsSCP(model) then return end
-	local o = SCPE.Objs[model]
-	if o and o.hl and o.hl.Parent then return end
-	SCPE_Clear(model)
-	local hl = Instance.new("Highlight")
-	hl.Name = "SCPESP_Chams"
-	hl.Adornee = model
-	hl.FillColor = SCPE.Color
-	hl.OutlineColor = SCPE.Color
-	hl.FillTransparency = 0.60
-	hl.OutlineTransparency = 0
-	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.Parent = model
-	SCPE.Objs[model] = { hl = hl }
-end
-
-local function SCPE_ScanAll()
-	local map = workspace:FindFirstChild("Map")
-	if not map then return end
-	for _, d in ipairs(map:GetDescendants()) do
-		if d:IsA("Model") then SCPE_Apply(d) end
+local function SCPE_Check(model)
+	if not model:IsDescendantOf(workspace) then
+		SCPE.Cands[model] = nil
+		SCPE_Clear(model)
+		return
 	end
+	if not SCPE_IsSCP(model) then SCPE_Clear(model); return end
+	local hl = SCPE.Objs[model]
+	if hl and hl.Parent then return end
+	SCPE.Objs[model] = make("Highlight", { Name = "SCPESP_Chams", Adornee = model, FillColor = SCPE.Color, OutlineColor = SCPE.Color, FillTransparency = 0.6, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, model)
+end
+local function SCPE_Add(d)
+	if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") then
+		SCPE.Cands[d.Parent] = true
+		SCPE_Check(d.Parent)
+	end
+end
+local function SCPE_Stop()
+	SCPE.Token = SCPE.Token + 1
+	for _, c in ipairs(SCPE.Conns) do pcall(function() c:Disconnect() end) end
+	SCPE.Conns = {}
+	for model in pairs(SCPE.Objs) do SCPE_Clear(model) end
+	SCPE.Cands = {}
 end
 
 local SCPE_Row = Add("SCP Esp")
 local SCPE_Toggle = SCPE_Row:Toggle(false, function(state)
+	SCPE_Stop()
 	SCPE.Enabled = state
-	if state then
-		SCPE_ScanAll()
-		local map = workspace:FindFirstChild("Map")
-		if map then
-			table.insert(SCPE.Conns, map.DescendantAdded:Connect(function(d)
-				if not d:IsA("Model") then return end -- PERF: jangan bikin thread untuk instance non-Model
-				task.wait(0.3)
-				if SCPE.Enabled then SCPE_Apply(d) end
-			end))
-			table.insert(SCPE.Conns, map.DescendantRemoving:Connect(function(d)
-				if SCPE.Objs[d] then SCPE_Clear(d) end
-			end))
+	if not state then return end
+	local my = SCPE.Token
+	table.insert(SCPE.Conns, workspace.DescendantAdded:Connect(SCPE_Add))
+	task.spawn(function()
+		for i, d in ipairs(workspace:GetDescendants()) do
+			if SCPE.Token ~= my then return end
+			SCPE_Add(d)
+			if i % 600 == 0 then task.wait() end
 		end
-		SCPE.Watchdog = task.spawn(function()
-			while SCPE.Enabled do
-				task.wait(1)
-				for model, o in pairs(SCPE.Objs) do
-					if not model.Parent or not o.hl.Parent or not SCPE_IsSCP(model) then
-						SCPE_Clear(model)
-					else
-						pcall(function()
-							o.hl.FillColor = SCPE.Color
-							o.hl.OutlineColor = SCPE.Color
-						end)
-					end
-				end
-				for _, d in ipairs(workspace:GetDescendants()) do
-					if d:IsA("Model") and SCPE_IsSCP(d) and not SCPE.Objs[d] then
-						SCPE_Apply(d)
-					end
-				end
-			end
-		end)
-	else
-		if SCPE.Watchdog then pcall(function() task.cancel(SCPE.Watchdog) end); SCPE.Watchdog = nil end
-		for _, c in ipairs(SCPE.Conns) do pcall(function() c:Disconnect() end) end
-		SCPE.Conns = {}
-		for model in pairs(SCPE.Objs) do SCPE_Clear(model) end
-	end
+		while SCPE.Token == my and gui.Parent do
+			for model in pairs(SCPE.Cands) do pcall(SCPE_Check, model) end
+			task.wait(1)
+		end
+	end)
 end)
 SCPE_Toggle.Color = SCPE_Row:Color(SCPE.Color, function(c)
 	SCPE.Color = c
-	for _, o in pairs(SCPE.Objs) do
-		pcall(function()
-			if o.hl and o.hl.Parent then
-				o.hl.FillColor = c
-				o.hl.OutlineColor = c
-			end
-		end)
+	for _, hl in pairs(SCPE.Objs) do
+		hl.FillColor = c
+		hl.OutlineColor = c
 	end
 end)
 
@@ -8007,66 +7961,60 @@ end)
 -- ============================================================
 -- 14. TRAP ESP
 -- ============================================================
-local TRP = {
-	Enabled = false, Keyword = "BearTrap",
-	Color = Color3.fromRGB(255, 255, 255),
-	Tracked = {}, Conns = {}, Thread = nil,
-}
+local TRP = { Enabled = false, Keyword = "BearTrap", Color = Color3.fromRGB(255, 255, 255), Tracked = {}, Conns = {}, Token = 0 }
 local function TRP_AddESP(obj)
-	if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
-	for _, hl in ipairs(obj:GetChildren()) do
-		if hl:IsA("Highlight") and hl.Name == "Trap_ESP" then return end
+	if not string.find(obj.Name, TRP.Keyword, 1, true) then return end
+	if not (obj:IsA("Model") or obj:IsA("BasePart")) or TRP.Tracked[obj] then return end
+	local parent = obj.Parent
+	while parent and parent ~= workspace do
+		if TRP.Tracked[parent] then return end
+		parent = parent.Parent
 	end
-	local hl = Instance.new("Highlight")
-	hl.Name = "Trap_ESP"
-	hl.FillColor = TRP.Color
-	hl.OutlineColor = TRP.Color
-	hl.FillTransparency = 0.60
-	hl.OutlineTransparency = 0
-	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.Parent = obj
-	TRP.Tracked[obj] = hl
+	TRP.Tracked[obj] = make("Highlight", { Name = "Trap_ESP", FillColor = TRP.Color, OutlineColor = TRP.Color, FillTransparency = 0.6, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, obj)
 end
 local function TRP_Remove(obj)
-	if TRP.Tracked[obj] then
-		pcall(function() TRP.Tracked[obj]:Destroy() end)
-		TRP.Tracked[obj] = nil
-	end
+	local hl = TRP.Tracked[obj]
+	if not hl then return end
+	TRP.Tracked[obj] = nil
+	pcall(function() hl:Destroy() end)
 end
-local function TRP_ClearAll()
-	for obj, hl in pairs(TRP.Tracked) do pcall(function() hl:Destroy() end) end
-	table.clear(TRP.Tracked)
+local function TRP_Stop()
+	TRP.Token = TRP.Token + 1
+	for _, c in ipairs(TRP.Conns) do pcall(function() c:Disconnect() end) end
+	TRP.Conns = {}
+	for obj in pairs(TRP.Tracked) do TRP_Remove(obj) end
 end
 local TRP_Row = Add("Trap Esp")
 local TRP_Toggle = TRP_Row:Toggle(false, function(state)
+	TRP_Stop()
 	TRP.Enabled = state
-	if state then
-		TRP.Thread = task.spawn(function()
-			while TRP.Enabled do
-				task.wait(1)
-				if not TRP.Enabled then break end
-				for _, obj in ipairs(workspace:GetDescendants()) do
-					if string.find(obj.Name, TRP.Keyword) then TRP_AddESP(obj) end
-				end
-				for obj, hl in pairs(TRP.Tracked) do
-					if not obj or not obj.Parent then TRP_Remove(obj) end
+	if not state then return end
+	local my = TRP.Token
+	table.insert(TRP.Conns, workspace.DescendantAdded:Connect(function(d) pcall(TRP_AddESP, d) end))
+	task.spawn(function()
+		for i, d in ipairs(workspace:GetDescendants()) do
+			if TRP.Token ~= my then return end
+			pcall(TRP_AddESP, d)
+			if i % 600 == 0 then task.wait() end
+		end
+		while TRP.Token == my and gui.Parent do
+			for obj, hl in pairs(TRP.Tracked) do
+				if not obj:IsDescendantOf(workspace) then
+					TRP_Remove(obj)
+				elseif not hl.Parent then
+					TRP.Tracked[obj] = nil
+					pcall(TRP_AddESP, obj)
 				end
 			end
-		end)
-	else
-		if TRP.Thread then pcall(function() task.cancel(TRP.Thread) end); TRP.Thread = nil end
-		TRP_ClearAll()
-	end
+			task.wait(1)
+		end
+	end)
 end)
 TRP_Toggle.Color = TRP_Row:Color(TRP.Color, function(c)
 	TRP.Color = c
-	for obj, hl in pairs(TRP.Tracked) do
-		pcall(function()
-			if hl and hl.Parent then
-				hl.FillColor = c
-				hl.OutlineColor = c
-			end
-		end)
+	for _, hl in pairs(TRP.Tracked) do
+		hl.FillColor = c
+		hl.OutlineColor = c
 	end
 end)
 
@@ -8155,32 +8103,57 @@ end)
 
 
 	-- ============================================================
-	-- 10. WINDOW ESP (part Bottom, satu Highlight untuk semua window)
+	-- 10. WINDOW ESP (kotak di part Bottom + outline, tidak tembus badan sendiri)
 	-- ============================================================
 	do
-		local WE = { Enabled = false, Objects = {}, Conns = {}, Color = Color3.fromRGB(255, 255, 255), Group = nil, HL = nil, Retry = setmetatable({}, { __mode = "k" }) }
-		local function WE_Group()
-			if not (WE.Group and WE.Group.Parent) then
-				WE.Group = make("Model", { Name = "FluxWinESP" }, workspace)
+		local WE = { Enabled = false, Objects = {}, Conns = {}, Color = Color3.fromRGB(255, 255, 255), Retry = setmetatable({}, { __mode = "k" }) }
+		local COLS, ROWS, LINE = 6, 8, 0.08
+
+		local function WE_Piece(o, list, size, offset, alpha, z)
+			local b = make("BoxHandleAdornment", { Name = "WinESP_Box", Adornee = o.bottom, Size = size, CFrame = CFrame.new(offset), Color3 = WE.Color, Transparency = alpha, AlwaysOnTop = true, ZIndex = z }, o.bottom)
+			list[#list + 1] = b
+			return b
+		end
+		local function WE_Axes(size)
+			if size.X <= size.Z then return Vector3.new(0, 0, 1), size.Z, size.X, Vector3.new(1, 0, 0) end
+			return Vector3.new(1, 0, 0), size.X, size.Z, Vector3.new(0, 0, 1)
+		end
+		local function WE_Build(o, list, cols, rows)
+			local size = o.bottom.Size + Vector3.new(0.15, 0.15, 0.15)
+			local u, width, depth, n = WE_Axes(size)
+			local v, height = Vector3.new(0, 1, 0), size.Y
+			local function sized(w, h, d) return u * w + v * h + n * d end
+			local cw, ch = width / cols, height / rows
+			for i = 1, cols do
+				for j = 1, rows do
+					WE_Piece(o, list, sized(cw, ch, depth), u * ((i - 0.5) * cw - width / 2) + v * ((j - 0.5) * ch - height / 2), 0.6, 4)
+				end
 			end
-			if not (WE.HL and WE.HL.Parent == WE.Group) then
-				WE.HL = make("Highlight", { Name = "WinESP_HL", Adornee = WE.Group, FillColor = WE.Color, OutlineColor = WE.Color, FillTransparency = 0.6, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop }, WE.Group)
+			for side = -1, 1, 2 do
+				for i = 1, cols do
+					WE_Piece(o, list, sized(cw, LINE, LINE), u * ((i - 0.5) * cw - width / 2) + v * (side * height / 2), 0, 5)
+				end
+				for j = 1, rows do
+					WE_Piece(o, list, sized(LINE, ch, LINE), v * ((j - 0.5) * ch - height / 2) + u * (side * width / 2), 0, 5)
+				end
 			end
-			return WE.Group
+		end
+		local function WE_Show(list, on)
+			for _, b in ipairs(list) do b.Visible = on end
 		end
 		local function WE_Remove(win)
-			local d = WE.Objects[win]
-			if not d then return end
+			local o = WE.Objects[win]
+			if not o then return end
 			WE.Objects[win] = nil
-			pcall(function() d.conn:Disconnect() end)
-			pcall(function() d.part:Destroy() end)
+			pcall(function() o.conn:Disconnect() end)
+			for _, list in ipairs({ o.solid, o.split }) do
+				for _, b in ipairs(list) do pcall(function() b:Destroy() end) end
+			end
 		end
 		local function WE_Handle(child)
 			if not WE.Enabled or child.Name ~= "VaultTrigger" then return end
-			local map = workspace:FindFirstChild("Map")
 			local win = child.Parent
-			if not map or not win or not win:IsA("Model") or not child:IsDescendantOf(map) then return end
-			if WE.Objects[win] then return end
+			if not win or not win:IsA("Model") or WE.Objects[win] then return end
 			local bottom = win:FindFirstChild("Bottom")
 			if not bottom or not bottom:IsA("BasePart") then
 				local n = (WE.Retry[win] or 0) + 1
@@ -8192,45 +8165,95 @@ end)
 				if not child:IsA("BasePart") then return end
 				bottom = child
 			end
-			local part = make("Part", { Name = "WinESP_Proxy", Size = bottom.Size + Vector3.new(0.15, 0.15, 0.15), CFrame = bottom.CFrame, Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Material = Enum.Material.SmoothPlastic, Transparency = 0.99 }, WE_Group())
-			local conn = win.AncestryChanged:Connect(function()
+			local o = { bottom = bottom, solid = {}, split = {}, splitting = false }
+			WE_Build(o, o.solid, 1, 1)
+			o.conn = win.AncestryChanged:Connect(function()
 				if not win:IsDescendantOf(workspace) then WE_Remove(win) end
 			end)
-			WE.Objects[win] = { part = part, conn = conn }
+			WE.Objects[win] = o
 		end
-		local function WE_Scan()
-			local map = workspace:FindFirstChild("Map")
-			if not WE.Enabled or not map then return end
-			for _, d in ipairs(map:GetDescendants()) do
-				if d.Name == "VaultTrigger" then WE_Handle(d) end
+		local function WE_Rect(cam, cf, size)
+			local x1, y1, z1 = math.huge, math.huge, math.huge
+			local x2, y2, z2 = -math.huge, -math.huge, -math.huge
+			for sx = -0.5, 0.5 do
+				for sy = -0.5, 0.5 do
+					for sz = -0.5, 0.5 do
+						local p = cam:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(size.X * sx, size.Y * sy, size.Z * sz)))
+						if p.Z > 0.1 then
+							x1, y1, z1 = math.min(x1, p.X), math.min(y1, p.Y), math.min(z1, p.Z)
+							x2, y2, z2 = math.max(x2, p.X), math.max(y2, p.Y), math.max(z2, p.Z)
+						end
+					end
+				end
+			end
+			return x1, y1, x2, y2, z1, z2
+		end
+		local function WE_Occlusion()
+			local cam = workspace.CurrentCamera
+			local char = Players.LocalPlayer.Character
+			local occ = shared.FluxSelfOcc
+			if not cam or not occ then return end
+			local cx1, cy1, cx2, cy2, cz1
+			if char and char.Parent then
+				local cf, size = char:GetBoundingBox()
+				cx1, cy1, cx2, cy2, cz1 = WE_Rect(cam, cf, size)
+			end
+			for win, o in pairs(WE.Objects) do
+				if not o.bottom.Parent then
+					WE_Remove(win)
+				else
+					local overlap = false
+					if cx1 then
+						local x1, y1, x2, y2, _, z2 = WE_Rect(cam, o.bottom.CFrame, o.bottom.Size)
+						overlap = x1 < cx2 and x2 > cx1 and y1 < cy2 and y2 > cy1 and z2 > cz1
+					end
+					if overlap ~= o.splitting then
+						o.splitting = overlap
+						if overlap and #o.split == 0 then WE_Build(o, o.split, COLS, ROWS) end
+						WE_Show(o.split, overlap)
+						WE_Show(o.solid, not overlap)
+					end
+					if overlap then
+						local cf = o.bottom.CFrame
+						for _, b in ipairs(o.split) do
+							b.Visible = not occ(cf:PointToWorldSpace(b.CFrame.Position))
+						end
+					end
+				end
 			end
 		end
-		local function WE_Clear()
-			for w in pairs(WE.Objects) do WE_Remove(w) end
-			if WE.Group then WE.Group:Destroy() end
-			WE.Group, WE.HL = nil, nil
+		local function WE_Stop()
+			for _, c in ipairs(WE.Conns) do pcall(function() c:Disconnect() end) end
+			WE.Conns = {}
+			for win in pairs(WE.Objects) do WE_Remove(win) end
+		end
+		local function WE_Scan()
+			for i, d in ipairs(workspace:GetDescendants()) do
+				if not WE.Enabled then return end
+				if d.Name == "VaultTrigger" then WE_Handle(d) end
+				if i % 600 == 0 then task.wait() end
+			end
 		end
 		local WE_Row = Add("Window Esp")
 		local WE_Toggle = WE_Row:Toggle(false, function(state)
+			WE_Stop()
 			WE.Enabled = state
-			for _, c in ipairs(WE.Conns) do pcall(function() c:Disconnect() end) end
-			WE.Conns = {}
-			WE_Clear()
 			if not state then return end
-			WE_Scan()
 			table.insert(WE.Conns, workspace.DescendantAdded:Connect(function(d)
 				if d.Name == "VaultTrigger" then task.wait(0.05); WE_Handle(d) end
 			end))
-			table.insert(WE.Conns, Players.LocalPlayer.CharacterAdded:Connect(function()
-				task.wait(0.8)
-				if WE.Enabled then WE_Clear(); WE_Scan() end
+			local frame = 0
+			table.insert(WE.Conns, RunService.RenderStepped:Connect(function()
+				frame = frame + 1
+				if frame % 2 == 0 then pcall(WE_Occlusion) end
 			end))
+			task.spawn(WE_Scan)
 		end)
 		WE_Toggle.Color = WE_Row:Color(WE.Color, function(c)
 			WE.Color = c
-			if WE.HL then
-				WE.HL.FillColor = c
-				WE.HL.OutlineColor = c
+			for _, o in pairs(WE.Objects) do
+				for _, b in ipairs(o.solid) do b.Color3 = c end
+				for _, b in ipairs(o.split) do b.Color3 = c end
 			end
 		end)
 	end
