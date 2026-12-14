@@ -4306,6 +4306,178 @@ do
 	end)
 end
 
+-- MOONWALK
+
+do
+	local LP = Players.LocalPlayer
+	local ICON_MAJU = "rbxassetid://112793514493972"
+	local ICON_MUNDUR = "rbxassetid://119778426923673"
+	local SPEED = 16
+	local AMP = math.rad(15)
+	local FLIP_MIN, FLIP_MAX = 0.085, 0.13
+	local FACE_CAMERA_MAJU = true
+	local BTN, GAP = 56, 16
+	local W, H = BTN * 2 + GAP, BTN
+
+	local MW = { Enabled = false, Stack = {}, Held = {}, Btns = {}, Drag = false, Conn = nil, Saved = nil, Container = nil, Yaw = 0, Off = 0, Side = 1, Amp = AMP, Timer = 0, Next = 0.1, Tempo = 1 }
+
+	local function wrap(a) return (a + math.pi) % (2 * math.pi) - math.pi end
+	local function yawOf(d) return math.atan2(-d.X, -d.Z) end
+	local function camFlat()
+		local cam = workspace.CurrentCamera
+		if not cam then return nil end
+		local l = cam.CFrame.LookVector
+		local f = Vector3.new(l.X, 0, l.Z)
+		if f.Magnitude < 0.01 then return nil end
+		return f.Unit
+	end
+	local function nextFlip()
+		MW.Tempo = math.clamp(MW.Tempo + (math.random() - 0.5) * 0.06, 0.9, 1.15)
+		local t = (FLIP_MIN + (FLIP_MAX - FLIP_MIN) * math.random()) * MW.Tempo
+		if math.random() < 0.04 then t = t + 0.06 + math.random() * 0.08 end
+		return t
+	end
+	local function restore()
+		local s = MW.Saved
+		MW.Saved = nil
+		if s and s.Hum and s.Hum.Parent then
+			pcall(function()
+				s.Hum.WalkSpeed = s.Speed
+				s.Hum.AutoRotate = s.Auto
+			end)
+		end
+	end
+
+	local function step(dt)
+		local mode = MW.Stack[#MW.Stack]
+		local char = LP.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not (mode and hum and hrp and hum.Health > 0) then
+			if MW.Saved then restore() end
+			return
+		end
+		if not MW.Saved or MW.Saved.Hum ~= hum then
+			restore()
+			MW.Saved = { Hum = hum, Speed = hum.WalkSpeed, Auto = hum.AutoRotate }
+			local l = hrp.CFrame.LookVector
+			MW.Yaw = math.atan2(-l.X, -l.Z)
+			MW.Off = 0
+			MW.Timer = 0
+			MW.Next = nextFlip()
+			MW.Amp = AMP
+		end
+		hum.AutoRotate = false
+		if hum.WalkSpeed ~= SPEED then hum.WalkSpeed = SPEED end
+
+		local f = camFlat()
+		if f then
+			local faceCam = (mode == "maju") == FACE_CAMERA_MAJU
+			local target = yawOf(faceCam and -f or f)
+			MW.Yaw = MW.Yaw + wrap(target - MW.Yaw) * (1 - math.exp(-16 * dt))
+		end
+
+		MW.Timer = MW.Timer + dt
+		if MW.Timer >= MW.Next then
+			MW.Timer = 0
+			MW.Next = nextFlip()
+			if math.random() >= 0.05 then MW.Side = -MW.Side end
+			MW.Amp = AMP * (0.75 + 0.4 * math.random())
+		end
+		MW.Off = MW.Off + (MW.Side * MW.Amp - MW.Off) * (1 - math.exp(-13 * dt))
+
+		hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, MW.Yaw + MW.Off, 0)
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end
+
+	local function paint(mode, down)
+		local b = MW.Btns[mode]
+		if b then tw(b, 0.08, { ImageTransparency = down and 0.35 or 0 }) end
+	end
+	local function releaseMode(mode, input)
+		if MW.Held[mode] ~= input then return end
+		MW.Held[mode] = nil
+		for i = #MW.Stack, 1, -1 do
+			if MW.Stack[i] == mode then table.remove(MW.Stack, i) end
+		end
+		paint(mode, false)
+	end
+	local function pressMode(mode, input)
+		for i = #MW.Stack, 1, -1 do
+			if MW.Stack[i] == mode then table.remove(MW.Stack, i) end
+		end
+		table.insert(MW.Stack, mode)
+		MW.Held[mode] = input
+		paint(mode, true)
+		track(input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+				releaseMode(mode, input)
+			end
+		end))
+	end
+	local function clearHeld()
+		for mode, input in pairs(MW.Held) do releaseMode(mode, input) end
+		MW.Stack = {}
+	end
+
+	local function build()
+		if MW.Container then return end
+		local vp = viewportSize()
+		local c = make("Frame", { Name = "Moonwalk_Buttons", Position = UDim2.fromOffset(math.floor(vp.X * 0.7), math.floor(vp.Y * 0.5)), Size = UDim2.fromOffset(W, H), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 35 }, floatLayer)
+		UIS.bind(make("UIScale", {}, c), 1, W, H)
+		MW.Container = c
+		local handles = {}
+		for i, def in ipairs({ { "maju", ICON_MAJU }, { "mundur", ICON_MUNDUR } }) do
+			local b = make("ImageButton", { Name = def[1], Position = UDim2.fromOffset((i - 1) * (BTN + GAP), 0), Size = UDim2.fromOffset(BTN, BTN), BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Image = def[2], ScaleType = Enum.ScaleType.Fit, ZIndex = 36 }, c)
+			MW.Btns[def[1]] = b
+			handles[#handles + 1] = b
+			track(b.InputBegan:Connect(function(input)
+				if not isPressInput(input) or MW.Drag or not MW.Enabled then return end
+				pressMode(def[1], input)
+			end))
+		end
+		track(UserInputService.InputEnded:Connect(function(input)
+			for mode, held in pairs(MW.Held) do
+				if held == input then releaseMode(mode, input) end
+			end
+		end))
+		makeDrag({
+			Handles = handles, Target = c, Threshold = 4,
+			Size = function() local k = UIS.fit(W, H, 1); return Vector2.new(W * k, H * k) end,
+			CanDrag = function() return MW.Drag end,
+		})
+	end
+
+	local function setEnabled(v)
+		MW.Enabled = v and true or false
+		if MW.Enabled then
+			build()
+			MW.Container.Visible = true
+			if not MW.Conn then
+				MW.Conn = RunService.RenderStepped:Connect(function(dt) pcall(step, dt) end)
+			end
+		else
+			clearHeld()
+			if MW.Conn then MW.Conn:Disconnect(); MW.Conn = nil end
+			restore()
+			if MW.Container then MW.Container.Visible = false end
+		end
+	end
+
+	pcall(function()
+		gui.Destroying:Connect(function()
+			if MW.Conn then MW.Conn:Disconnect(); MW.Conn = nil end
+			restore()
+		end)
+	end)
+
+	local MW_Row = Add("Moonwalk")
+	MW_Row:Toggle(false, setEnabled)
+	MW_Row:Check("Geser Tombol", false, function(v)
+		clearHeld()
+		MW.Drag = v
+	end)
+end
 
 -- ============================================================
 -- AIM BUTCHER (Improved: Smooth Silent Snap on Release)
