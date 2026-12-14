@@ -3201,12 +3201,13 @@ do
 	local ICON_MAJU = "rbxassetid://112793514493972"
 	local ICON_MUNDUR = "rbxassetid://119778426923673"
 	local SPEED = 16
-	local AMP = math.rad(22)
-	local FLIP_MIN, FLIP_MAX = 0.05, 0.085
+	local AMP = math.rad(14)
+	local LEG = math.rad(26)
+	local FREQ = 3.2
 	local FACE_CAMERA_MAJU = true
 	local WIN_W, WIN_H = 240, 204
 
-	local MW = { Enabled = false, Open = false, Stack = {}, Held = {}, Btns = {}, Conn = nil, Saved = nil, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Side = 1, Amp = AMP, Timer = 0, Next = 0.07, Tempo = 1 }
+	local MW = { Enabled = false, Open = false, Stack = {}, Held = {}, Btns = {}, Conn = nil, Saved = nil, Hips = nil, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Phase = 0, Ramp = 0, Seed = 0 }
 
 	local function dims() return MW.Btn, MW.Btn * 2 + MW.Gap end
 	local function wrap(a) return (a + math.pi) % (2 * math.pi) - math.pi end
@@ -3225,13 +3226,35 @@ do
 		if f.Magnitude < 0.01 then return nil end
 		return f.Unit
 	end
-	local function nextFlip()
-		MW.Tempo = math.clamp(MW.Tempo + (math.random() - 0.5) * 0.05, 0.92, 1.12)
-		local t = (FLIP_MIN + (FLIP_MAX - FLIP_MIN) * math.random()) * MW.Tempo
-		if math.random() < 0.04 then t = t + 0.04 + math.random() * 0.06 end
-		return t
+	local function hipAxis(c0)
+		local best, bd = Vector3.xAxis, 0
+		for _, a in ipairs({ Vector3.xAxis, Vector3.yAxis, Vector3.zAxis }) do
+			local d = c0:VectorToWorldSpace(a):Dot(Vector3.xAxis)
+			if math.abs(d) > math.abs(bd) then best, bd = a, d end
+		end
+		if bd < 0 then return -best end
+		return best
+	end
+	local function findHips(char)
+		local lh = char:FindFirstChild("LeftHip", true) or char:FindFirstChild("Left Hip", true)
+		local rh = char:FindFirstChild("RightHip", true) or char:FindFirstChild("Right Hip", true)
+		if lh and rh and lh:IsA("Motor6D") and rh:IsA("Motor6D") then
+			return { L = lh, LC = lh.C0, LA = hipAxis(lh.C0), R = rh, RC = rh.C0, RA = hipAxis(rh.C0) }
+		end
+		return nil
+	end
+	local function restoreHips()
+		local h = MW.Hips
+		MW.Hips = nil
+		if h then
+			pcall(function()
+				if h.L.Parent then h.L.C0 = h.LC end
+				if h.R.Parent then h.R.C0 = h.RC end
+			end)
+		end
 	end
 	local function restore()
+		restoreHips()
 		local s = MW.Saved
 		MW.Saved = nil
 		if s and s.Hum and s.Hum.Parent then
@@ -3255,13 +3278,14 @@ do
 		if not MW.Saved or MW.Saved.Hum ~= hum then
 			restore()
 			MW.Saved = { Hum = hum, Speed = hum.WalkSpeed, Auto = hum.AutoRotate }
+			MW.Hips = findHips(char)
 			local l = hrp.CFrame.LookVector
 			MW.Yaw = math.atan2(-l.X, -l.Z)
 			MW.YawV = 0
 			MW.Off, MW.OffV = 0, 0
-			MW.Timer = 0
-			MW.Next = nextFlip()
-			MW.Amp = AMP
+			MW.Phase = math.random() * math.pi * 2
+			MW.Ramp = 0
+			MW.Seed = math.random() * 100
 		end
 		hum.AutoRotate = false
 		if hum.WalkSpeed ~= SPEED then hum.WalkSpeed = SPEED end
@@ -3276,17 +3300,27 @@ do
 			MW.YawV = nv
 		end
 
-		MW.Timer = MW.Timer + dt
-		if MW.Timer >= MW.Next then
-			MW.Timer = MW.Timer - MW.Next
-			MW.Next = nextFlip()
-			if math.random() >= 0.05 then MW.Side = -MW.Side end
-			MW.Amp = AMP * (0.8 + 0.35 * math.random())
-		end
-		MW.Off, MW.OffV = spring(MW.Off, MW.OffV, MW.Side * MW.Amp, 55, dt)
+		local t = os.clock()
+		local freq = FREQ * (1 + 0.28 * math.noise(MW.Seed, t * 0.7, 0))
+		MW.Phase = MW.Phase + math.pi * 2 * freq * dt
+		local amp = AMP * (1 + 0.4 * math.noise(MW.Seed + 11, t * 0.9, 0))
+		MW.Ramp = math.min(1, MW.Ramp + dt * 7)
+		local want = math.clamp(math.sin(MW.Phase) * 1.35, -1, 1) * amp * MW.Ramp
+		MW.Off, MW.OffV = spring(MW.Off, MW.OffV, want, 38, dt)
 
 		hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, MW.Yaw + MW.Off, 0)
 		hrp.AssemblyAngularVelocity = Vector3.zero
+
+		local h = MW.Hips
+		if h then
+			if h.L.Parent and h.R.Parent then
+				local sw = math.clamp(MW.Off / AMP, -1.25, 1.25) * LEG
+				h.L.C0 = h.LC * CFrame.fromAxisAngle(h.LA, sw)
+				h.R.C0 = h.RC * CFrame.fromAxisAngle(h.RA, -sw)
+			else
+				MW.Hips = nil
+			end
+		end
 	end
 
 	local function paint(mode, down)
