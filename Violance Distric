@@ -3201,9 +3201,9 @@ do
 	local ICON_MAJU = "rbxassetid://112793514493972"
 	local ICON_MUNDUR = "rbxassetid://119778426923673"
 	local SPEED = 16
-	local AMP = math.rad(14)
-	local LEG = math.rad(26)
-	local FREQ = 3.2
+	local AMP = math.rad(19)
+	local LEG = math.rad(33)
+	local FREQ = 4
 	local FACE_CAMERA_MAJU = true
 	local WIN_W, WIN_H = 240, 204
 
