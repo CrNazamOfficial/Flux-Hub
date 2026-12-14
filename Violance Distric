@@ -3201,13 +3201,14 @@ do
 	local ICON_MAJU = "rbxassetid://112793514493972"
 	local ICON_MUNDUR = "rbxassetid://119778426923673"
 	local SPEED = 16
-	local AMP = math.rad(16)
+	local AMP = math.rad(22)
 	local FLIP_MIN, FLIP_MAX = 0.05, 0.085
 	local FACE_CAMERA_MAJU = true
+	local WIN_W, WIN_H = 240, 204
 
-	local MW = { Enabled = false, Stack = {}, Held = {}, Btns = {}, Drag = false, Conn = nil, Saved = nil, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Side = 1, Amp = AMP, Timer = 0, Next = 0.07, Tempo = 1 }
+	local MW = { Enabled = false, Open = false, Stack = {}, Held = {}, Btns = {}, Conn = nil, Saved = nil, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Side = 1, Amp = AMP, Timer = 0, Next = 0.07, Tempo = 1 }
 
-	local function dims() return MW.Btn * 2 + MW.Gap, MW.Btn end
+	local function dims() return MW.Btn, MW.Btn * 2 + MW.Gap end
 	local function wrap(a) return (a + math.pi) % (2 * math.pi) - math.pi end
 	local function yawOf(d) return math.atan2(-d.X, -d.Z) end
 	local function spring(cur, vel, target, omega, dt)
@@ -3321,10 +3322,9 @@ do
 	local function layout()
 		local c = MW.Container
 		if not c then return end
-		local ow, oh = c.Size.X.Offset, c.Size.Y.Offset
 		local k = MW.ScaleObj.Scale
-		local cx = c.Position.X.Offset + ow * k / 2
-		local cy = c.Position.Y.Offset + oh * k / 2
+		local cx = c.Position.X.Offset + c.Size.X.Offset * k / 2
+		local cy = c.Position.Y.Offset + c.Size.Y.Offset * k / 2
 		local w, h = dims()
 		MW.E.w, MW.E.h = w, h
 		MW.ScaleObj.Scale = UIS.fit(w, h, MW.E.b)
@@ -3334,7 +3334,7 @@ do
 		for i, mode in ipairs({ "maju", "mundur" }) do
 			local b = MW.Btns[mode]
 			b.Size = UDim2.fromOffset(MW.Btn, MW.Btn)
-			b.Position = UDim2.new(0, (i - 1) * (MW.Btn + MW.Gap), 0.5, 0)
+			b.Position = UDim2.new(0.5, 0, 0, (i - 1) * (MW.Btn + MW.Gap))
 		end
 	end
 
@@ -3342,18 +3342,18 @@ do
 		if MW.Container then return end
 		local vp = viewportSize()
 		local w, h = dims()
-		local c = make("Frame", { Name = "Moonwalk_Buttons", Position = UDim2.fromOffset(math.floor(vp.X * 0.7), math.floor(vp.Y * 0.5)), Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 35 }, floatLayer)
+		local c = make("Frame", { Name = "Moonwalk_Buttons", Position = UDim2.fromOffset(math.floor(vp.X * 0.75), math.floor(vp.Y * 0.4)), Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 35 }, floatLayer)
 		MW.ScaleObj = make("UIScale", {}, c)
 		UIS.bind(MW.ScaleObj, 1, w, h)
 		MW.E = UIS.bound[#UIS.bound]
 		MW.Container = c
 		local handles = {}
 		for i, def in ipairs({ { "maju", ICON_MAJU }, { "mundur", ICON_MUNDUR } }) do
-			local b = make("ImageButton", { Name = def[1], AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, (i - 1) * (MW.Btn + MW.Gap), 0.5, 0), Size = UDim2.fromOffset(MW.Btn, MW.Btn), BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Image = def[2], ScaleType = Enum.ScaleType.Fit, ZIndex = 36 }, c)
+			local b = make("ImageButton", { Name = def[1], AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, (i - 1) * (MW.Btn + MW.Gap)), Size = UDim2.fromOffset(MW.Btn, MW.Btn), BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Image = def[2], ScaleType = Enum.ScaleType.Fit, ZIndex = 36 }, c)
 			MW.Btns[def[1]] = b
 			handles[#handles + 1] = b
 			track(b.InputBegan:Connect(function(input)
-				if not isPressInput(input) or MW.Drag or not MW.Enabled then return end
+				if not isPressInput(input) or MW.Open or not MW.Enabled then return end
 				pressMode(def[1], input)
 			end))
 		end
@@ -3369,16 +3369,15 @@ do
 				local k = MW.ScaleObj.Scale
 				return Vector2.new(dw * k, dh * k)
 			end,
-			CanDrag = function() return MW.Drag end,
+			CanDrag = function() return MW.Open end,
 		})
 	end
 
-	local function setEnabled(v)
-		MW.Enabled = v and true or false
+	local function refresh()
+		local show = MW.Enabled or MW.Open
+		if show then build(); layout() end
+		if MW.Container then MW.Container.Visible = show end
 		if MW.Enabled then
-			build()
-			layout()
-			MW.Container.Visible = true
 			if not MW.Conn then
 				MW.Conn = RunService.RenderStepped:Connect(function(dt) pcall(step, dt) end)
 			end
@@ -3386,9 +3385,69 @@ do
 			clearHeld()
 			if MW.Conn then MW.Conn:Disconnect(); MW.Conn = nil end
 			restore()
-			if MW.Container then MW.Container.Visible = false end
 		end
 	end
+
+	local vp0 = viewportSize()
+	local WK = UIS.fit(WIN_W, WIN_H)
+	local Win = make("Frame", { Name = "MoonwalkSettings", Position = UDim2.new(0, math.floor((vp0.X - WIN_W * WK) / 2), 0, math.floor((vp0.Y - WIN_H * WK) / 2)), Size = UDim2.new(0, WIN_W, 0, WIN_H), BackgroundColor3 = C.Window, BorderSizePixel = 0, Active = true, Visible = false, ZIndex = 44 }, gui)
+	corner(Win, 10); stroke(Win, C.Border, 1)
+	UIS.bind(make("UIScale", {}, Win), 1, WIN_W, WIN_H)
+	local WinHeader = make("Frame", { Name = "Header", Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 45 }, Win)
+	make("TextLabel", { Position = UDim2.new(0, 14, 0, 6), Size = UDim2.new(1, -28, 0, 18), BackgroundTransparency = 1, Text = "MOONWALK", TextColor3 = C.Text, Font = Enum.Font.GothamBold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 46 }, WinHeader)
+	make("TextLabel", { Position = UDim2.new(0, 14, 0, 24), Size = UDim2.new(1, -28, 0, 12), BackgroundTransparency = 1, Text = "Atur jarak dan ukuran tombol", TextColor3 = C.TextDim, Font = Enum.Font.GothamMedium, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 46 }, WinHeader)
+	make("Frame", { Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.Line, BorderSizePixel = 0, ZIndex = 45 }, WinHeader)
+	makeDrag({ Handles = { WinHeader }, Target = Win, Size = function() local k = UIS.fit(WIN_W, WIN_H); return Vector2.new(WIN_W * k, WIN_H * k) end, Threshold = 4 })
+
+	local function stepRow(y, text, min, max, stepBy, default, cb)
+		make("TextLabel", { Position = UDim2.new(0, 16, 0, y), Size = UDim2.new(0, 100, 0, 28), BackgroundTransparency = 1, Text = text, TextColor3 = C.Text, Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 46 }, Win)
+		local holder = make("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, y + 2), Size = UDim2.new(0, 96, 0, 24), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 46 }, Win)
+		make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, holder)
+		local function sbtn(plus, order)
+			local b = make("TextButton", { Size = UDim2.new(0, 24, 0, 24), BackgroundColor3 = C.Button, BackgroundTransparency = 0.2, BorderSizePixel = 0, AutoButtonColor = false, Text = "", LayoutOrder = order, ZIndex = 47 }, holder)
+			corner(b, 6)
+			glyph(b, 0, 10)
+			if plus then glyph(b, 90, 10) end
+			hoverEffect(b, 0.2, 0.05, 0)
+			return b
+		end
+		local value = default
+		local minus = sbtn(false, 1)
+		local box = make("TextBox", { Size = UDim2.new(0, 40, 0, 24), BackgroundColor3 = C.SearchBg, BackgroundTransparency = 0.2, BorderSizePixel = 0, Text = tostring(value), TextColor3 = C.Text, Font = Enum.Font.GothamMedium, TextSize = 11, ClearTextOnFocus = false, LayoutOrder = 2, ZIndex = 47 }, holder)
+		corner(box, 6)
+		stroke(box, C.Border, 1, 0.3)
+		local plus = sbtn(true, 3)
+		local function set(v)
+			value = math.clamp(math.floor((tonumber(v) or value) + 0.5), min, max)
+			box.Text = tostring(value)
+			cb(value)
+		end
+		track(minus.MouseButton1Click:Connect(function() playClick(); set(value - stepBy) end))
+		track(plus.MouseButton1Click:Connect(function() playClick(); set(value + stepBy) end))
+		track(box.FocusLost:Connect(function() set(box.Text) end))
+	end
+
+	stepRow(56, "Jarak Tombol", 0, 100, 4, 16, function(v) MW.Gap = v; layout() end)
+	stepRow(92, "Ukuran Tombol", 30, 120, 4, 56, function(v) MW.Btn = v; layout() end)
+
+	make("TextLabel", { Position = UDim2.new(0, 16, 0, 130), Size = UDim2.new(1, -32, 0, 26), BackgroundTransparency = 1, Text = "Tombol bisa digeser selama jendela ini terbuka", TextColor3 = C.TextDim, Font = Enum.Font.GothamMedium, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 46 }, Win)
+
+	local closeB = make("TextButton", { Position = UDim2.new(0, 16, 1, -44), Size = UDim2.new(1, -32, 0, 30), BackgroundColor3 = C.Accent, BorderSizePixel = 0, AutoButtonColor = false, Text = "Close", TextColor3 = C.Window, Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 46 }, Win)
+	corner(closeB, 8)
+	hoverEffect(closeB, 0, 0.12, 0.25)
+
+	local function setOpen(v)
+		MW.Open = v and true or false
+		clearHeld()
+		Win.Visible = MW.Open
+		refresh()
+	end
+	local function setEnabled(v)
+		MW.Enabled = v and true or false
+		refresh()
+	end
+
+	track(closeB.MouseButton1Click:Connect(function() playClick(); setOpen(false) end))
 
 	pcall(function()
 		gui.Destroying:Connect(function()
@@ -3399,252 +3458,8 @@ do
 
 	local MW_Row = Add("Moonwalk")
 	MW_Row:Toggle(false, setEnabled)
-	MW_Row:Check("Geser Tombol", false, function(v)
-		clearHeld()
-		MW.Drag = v
-	end)
-
-	local MW_Gap = Add("Moonwalk Jarak Tombol")
-	MW_Gap:Stepper({ Min = 0, Max = 100, Step = 4, Default = 16 }, function(v)
-		MW.Gap = v
-		layout()
-	end)
-
-	local MW_Size = Add("Moonwalk Ukuran Tombol")
-	MW_Size:Stepper({ Min = 30, Max = 120, Step = 4, Default = 56 }, function(v)
-		MW.Btn = v
-		layout()
-	end)
+	MW_Row:Button({ "Settings" }, function() setOpen(not MW.Open) end)
 end
-
--- MOONWALK
-
-do
-	local LP = Players.LocalPlayer
-	local ICON_MAJU = "rbxassetid://112793514493972"
-	local ICON_MUNDUR = "rbxassetid://119778426923673"
-	local SPEED = 16
-	local AMP = math.rad(16)
-	local FLIP_MIN, FLIP_MAX = 0.05, 0.085
-	local FACE_CAMERA_MAJU = true
-
-	local MW = { Enabled = false, Stack = {}, Held = {}, Btns = {}, Drag = false, Conn = nil, Saved = nil, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Side = 1, Amp = AMP, Timer = 0, Next = 0.07, Tempo = 1, Rate = 1 }
-
-	local function dims() return MW.Btn * 2 + MW.Gap, MW.Btn end
-	local function wrap(a) return (a + math.pi) % (2 * math.pi) - math.pi end
-	local function yawOf(d) return math.atan2(-d.X, -d.Z) end
-	local function spring(cur, vel, target, omega, dt)
-		local x = cur - target
-		local e = math.exp(-omega * dt)
-		local temp = (vel + omega * x) * dt
-		return target + (x + temp) * e, (vel - omega * temp) * e
-	end
-	local function camFlat()
-		local cam = workspace.CurrentCamera
-		if not cam then return nil end
-		local l = cam.CFrame.LookVector
-		local f = Vector3.new(l.X, 0, l.Z)
-		if f.Magnitude < 0.01 then return nil end
-		return f.Unit
-	end
-	local function nextFlip()
-		MW.Tempo = math.clamp(MW.Tempo + (math.random() - 0.5) * 0.05, 0.92, 1.12)
-		local t = (FLIP_MIN + (FLIP_MAX - FLIP_MIN) * math.random()) * MW.Tempo / MW.Rate
-		if math.random() < 0.04 then t = t + 0.04 + math.random() * 0.06 end
-		return t
-	end
-	local function restore()
-		local s = MW.Saved
-		MW.Saved = nil
-		if s and s.Hum and s.Hum.Parent then
-			pcall(function()
-				s.Hum.WalkSpeed = s.Speed
-				s.Hum.AutoRotate = s.Auto
-			end)
-		end
-	end
-
-	local function step(dt)
-		dt = math.min(dt, 0.05)
-		local mode = MW.Stack[#MW.Stack]
-		local char = LP.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not (mode and hum and hrp and hum.Health > 0) then
-			if MW.Saved then restore() end
-			return
-		end
-		if not MW.Saved or MW.Saved.Hum ~= hum then
-			restore()
-			MW.Saved = { Hum = hum, Speed = hum.WalkSpeed, Auto = hum.AutoRotate }
-			local l = hrp.CFrame.LookVector
-			MW.Yaw = math.atan2(-l.X, -l.Z)
-			MW.YawV = 0
-			MW.Off, MW.OffV = 0, 0
-			MW.Timer = 0
-			MW.Next = nextFlip()
-			MW.Amp = AMP
-		end
-		hum.AutoRotate = false
-		if hum.WalkSpeed ~= SPEED then hum.WalkSpeed = SPEED end
-
-		local f = camFlat()
-		if f then
-			local faceCam = (mode == "maju") == FACE_CAMERA_MAJU
-			local target = yawOf(faceCam and -f or f)
-			local d = wrap(MW.Yaw - target)
-			local nd, nv = spring(d, MW.YawV, 0, 22, dt)
-			MW.Yaw = target + nd
-			MW.YawV = nv
-		end
-
-		MW.Timer = MW.Timer + dt
-		if MW.Timer >= MW.Next then
-			MW.Timer = MW.Timer - MW.Next
-			MW.Next = nextFlip()
-			if math.random() >= 0.05 then MW.Side = -MW.Side end
-			MW.Amp = AMP * (0.8 + 0.35 * math.random())
-		end
-		MW.Off, MW.OffV = spring(MW.Off, MW.OffV, MW.Side * MW.Amp, 55 * MW.Rate, dt)
-
-		hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, MW.Yaw + MW.Off, 0)
-		hrp.AssemblyAngularVelocity = Vector3.zero
-	end
-
-	local function paint(mode, down)
-		local b = MW.Btns[mode]
-		if b then tw(b, 0.08, { ImageTransparency = down and 0.35 or 0 }) end
-	end
-	local function releaseMode(mode, input)
-		if MW.Held[mode] ~= input then return end
-		MW.Held[mode] = nil
-		for i = #MW.Stack, 1, -1 do
-			if MW.Stack[i] == mode then table.remove(MW.Stack, i) end
-		end
-		paint(mode, false)
-	end
-	local function pressMode(mode, input)
-		for i = #MW.Stack, 1, -1 do
-			if MW.Stack[i] == mode then table.remove(MW.Stack, i) end
-		end
-		table.insert(MW.Stack, mode)
-		MW.Held[mode] = input
-		paint(mode, true)
-		track(input.Changed:Connect(function()
-			if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
-				releaseMode(mode, input)
-			end
-		end))
-	end
-	local function clearHeld()
-		for mode, input in pairs(MW.Held) do releaseMode(mode, input) end
-		MW.Stack = {}
-	end
-
-	local function layout()
-		local c = MW.Container
-		if not c then return end
-		local ow, oh = c.Size.X.Offset, c.Size.Y.Offset
-		local k = MW.ScaleObj.Scale
-		local cx = c.Position.X.Offset + ow * k / 2
-		local cy = c.Position.Y.Offset + oh * k / 2
-		local w, h = dims()
-		MW.E.w, MW.E.h = w, h
-		MW.ScaleObj.Scale = UIS.fit(w, h, MW.E.b)
-		k = MW.ScaleObj.Scale
-		c.Size = UDim2.fromOffset(w, h)
-		c.Position = UDim2.fromOffset(cx - w * k / 2, cy - h * k / 2)
-		for i, mode in ipairs({ "maju", "mundur" }) do
-			local b = MW.Btns[mode]
-			b.Size = UDim2.fromOffset(MW.Btn, MW.Btn)
-			b.Position = UDim2.new(0, (i - 1) * (MW.Btn + MW.Gap), 0.5, 0)
-		end
-	end
-
-	local function build()
-		if MW.Container then return end
-		local vp = viewportSize()
-		local w, h = dims()
-		local c = make("Frame", { Name = "Moonwalk_Buttons", Position = UDim2.fromOffset(math.floor(vp.X * 0.7), math.floor(vp.Y * 0.5)), Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 35 }, floatLayer)
-		MW.ScaleObj = make("UIScale", {}, c)
-		UIS.bind(MW.ScaleObj, 1, w, h)
-		MW.E = UIS.bound[#UIS.bound]
-		MW.Container = c
-		local handles = {}
-		for i, def in ipairs({ { "maju", ICON_MAJU }, { "mundur", ICON_MUNDUR } }) do
-			local b = make("ImageButton", { Name = def[1], AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, (i - 1) * (MW.Btn + MW.Gap), 0.5, 0), Size = UDim2.fromOffset(MW.Btn, MW.Btn), BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Image = def[2], ScaleType = Enum.ScaleType.Fit, ZIndex = 36 }, c)
-			MW.Btns[def[1]] = b
-			handles[#handles + 1] = b
-			track(b.InputBegan:Connect(function(input)
-				if not isPressInput(input) or MW.Drag or not MW.Enabled then return end
-				pressMode(def[1], input)
-			end))
-		end
-		track(UserInputService.InputEnded:Connect(function(input)
-			for mode, held in pairs(MW.Held) do
-				if held == input then releaseMode(mode, input) end
-			end
-		end))
-		makeDrag({
-			Handles = handles, Target = c, Threshold = 4,
-			Size = function()
-				local dw, dh = dims()
-				local k = MW.ScaleObj.Scale
-				return Vector2.new(dw * k, dh * k)
-			end,
-			CanDrag = function() return MW.Drag end,
-		})
-	end
-
-	local function setEnabled(v)
-		MW.Enabled = v and true or false
-		if MW.Enabled then
-			build()
-			layout()
-			MW.Container.Visible = true
-			if not MW.Conn then
-				MW.Conn = RunService.RenderStepped:Connect(function(dt) pcall(step, dt) end)
-			end
-		else
-			clearHeld()
-			if MW.Conn then MW.Conn:Disconnect(); MW.Conn = nil end
-			restore()
-			if MW.Container then MW.Container.Visible = false end
-		end
-	end
-
-	pcall(function()
-		gui.Destroying:Connect(function()
-			if MW.Conn then MW.Conn:Disconnect(); MW.Conn = nil end
-			restore()
-		end)
-	end)
-
-	local MW_Row = Add("Moonwalk")
-	MW_Row:Toggle(false, setEnabled)
-	MW_Row:Check("Geser Tombol", false, function(v)
-		clearHeld()
-		MW.Drag = v
-	end)
-
-	local MW_Gap = Add("Moonwalk Jarak Tombol")
-	MW_Gap:Stepper({ Min = 0, Max = 100, Step = 4, Default = 16 }, function(v)
-		MW.Gap = v
-		layout()
-	end)
-
-	local MW_Size = Add("Moonwalk Ukuran Tombol")
-	MW_Size:Stepper({ Min = 30, Max = 120, Step = 4, Default = 56 }, function(v)
-		MW.Btn = v
-		layout()
-	end)
-
-	local MW_Rate = Add("Moonwalk Kecepatan Goyang")
-	MW_Rate:Stepper({ Min = 0.5, Max = 2, Step = 0.1, Decimals = 1, Default = 1 }, function(v)
-		MW.Rate = v
-	end)
-end
-
 -- ============================================================
 -- FAST VAULT (integrasi Flux Hub + Panel)
 -- ============================================================
