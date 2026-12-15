@@ -9524,7 +9524,7 @@ local function SE_HudDrop(p)
 	end
 end
 
-local SE_RED, SE_YEL, SE_GRN = Color3.fromRGB(235, 94, 40), Color3.fromRGB(247, 197, 65), Color3.fromRGB(38, 194, 129)
+local SE_RED, SE_YEL, SE_GRN = Color3.fromRGB(235, 94, 40), Color3.fromRGB(247, 197, 65), Color3.fromRGB(0, 230, 40)
 local function SE_HpColor(r)
 	if r < 0.5 then return SE_RED:Lerp(SE_YEL, r * 2) end
 	return SE_YEL:Lerp(SE_GRN, (r - 0.5) * 2)
@@ -9585,7 +9585,7 @@ local function SE_HudStep(dt)
 						if math.abs(ratio - o.ratio) > 0.003 then
 							o.ratio = ratio
 							o.fill.Size = UDim2.fromScale(1, ratio)
-							o.fill.BackgroundColor3 = SE_HpColor(ratio):Lerp(C.Window, 0.3)
+							o.fill.BackgroundColor3 = SE_HpColor(ratio)
 						end
 
 						if now - o.idt > 0.25 then
@@ -9613,19 +9613,10 @@ local function SE_HudStep(dt)
 							prm.FilterDescendantsInstances = ign
 							o.occ = workspace:Raycast(camPos, pos - camPos, prm) ~= nil
 						end
-						local want = o.occ and 0.62 or 0
-						o.a = o.a + (want - o.a) * math.min(1, dt * 12)
-						local a = o.a
-						o.box.BackgroundTransparency = a
-						o.fill.BackgroundTransparency = a
-						o.bst.Transparency = a
-						o.icon.ImageTransparency = a
-						o.icon.BackgroundTransparency = a
-						o.ist.Transparency = a
 					end
 				end
 			end
-			if o then o.f.Visible = show end
+			if o then o.f.Visible = show and not o.occ end
 		end
 	end
 end
