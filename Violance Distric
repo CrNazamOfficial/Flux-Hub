@@ -2387,10 +2387,9 @@ do
 	end)
 end
 
--- 7. AUTO PARRY v4
+-- 7. AUTO PARRY v5
 do
 	local CollectionService = game:GetService("CollectionService")
-	local Stats = game:GetService("Stats")
 	local LP = Players.LocalPlayer
 	local playerGui = LP:WaitForChild("PlayerGui")
 
@@ -2398,10 +2397,7 @@ do
 	local SPECIAL_RANGE = { ["98163597193511"] = 14 }
 	local ID_DELAY = {}
 	local DEBUG = false
-	local FACING = true
-	local PING_COMP = true
 	local AUTO_EQUIP = true
-	local MIN_FACING = 0.25
 
 	local KNOWN = {
 		{ "129626174716003", "Lungehold Jason" },
@@ -2435,7 +2431,7 @@ do
 
 	local known = {}
 	for _, v in ipairs(KNOWN) do
-		known[v[1]] = { name = v[2], kind = v[2]:lower():find("hold", 1, true) and "H" or "A" }
+		known[v[1]] = { name = v[2], hold = v[2]:lower():find("hold", 1, true) ~= nil }
 	end
 
 	local env = getgenv and getgenv() or _G
@@ -2445,17 +2441,10 @@ do
 	local conns = {}
 	local seen = setmetatable({}, { __mode = "k" })
 	local hooked = setmetatable({}, { __mode = "k" })
-	local playerFire = {}
-	local readyAt, lockUntil, pingMs = 0, 0, 80
+	local animOf = {}
+	local readyAt, lockUntil = 0, 0
 	local dimAt, dimV = 0, nil
-	local dimSince, brightSince, sawDim = nil, nil, false
-
-	task.spawn(function()
-		while alive do
-			pcall(function() pingMs = Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
-			task.wait(0.5)
-		end
-	end)
+	local brightSince, sawDim = nil, false
 
 	task.spawn(function()
 		local ok, remote = pcall(function()
@@ -2477,7 +2466,7 @@ do
 	end)
 
 	LP.CharacterAdded:Connect(function()
-		readyAt, lockUntil, dimSince, brightSince, sawDim = 0, 0, nil, nil, false
+		readyAt, lockUntil, brightSince, sawDim = 0, 0, nil, false
 	end)
 
 	local function dimNow()
@@ -2576,10 +2565,9 @@ do
 
 	local BUSY = { "isVaulting", "isSliding", "isDroppingPallet", "isRepairing", "isHealing", "isUnhooking", "isExiting" }
 
-	local function canParry(skipDagger)
+	local function canParry()
 		local char = LP.Character
 		if not char or os.clock() < lockUntil then return false end
-		if not skipDagger and not hasDagger(char) then return false end
 		if onCooldown() then return false end
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		local root = char:FindFirstChild("HumanoidRootPart")
@@ -2595,68 +2583,35 @@ do
 		return true
 	end
 
+	local function rootOf(char)
+		return char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+	end
+
 	local function watch(tr, plr, id, info)
 		seen[tr] = true
-		local kind = info.kind
+		local maxT = info.hold and 3 or 1
 		local delay = ID_DELAY[id] or 0
 		task.spawn(function()
 			local t0 = os.clock()
-			local maxT = kind == "H" and 1.6 or 0.8
-			local prev, prevT, closing, okFrames = nil, nil, 0, 0
 			while alive and enabled and not ROLE_KILLER and tr.IsPlaying and os.clock() - t0 < maxT do
-				local kch = plr.Character
-				local kr = kch and kch:FindFirstChild("HumanoidRootPart")
+				local kr = rootOf(plr.Character)
 				local mch = LP.Character
-				local mr = mch and mch:FindFirstChild("HumanoidRootPart")
+				local mr = rootOf(mch)
 				if not kr or not mr then break end
-				local now = os.clock()
-				local kp = kr.Position
-				local off = mr.Position - kp
-				local flat = Vector3.new(off.X, 0, off.Z)
-				local dist = flat.Magnitude
-				local dir = dist > 0.01 and flat.Unit or kr.CFrame.LookVector
-				if prev and now > prevT then
-					local v = (kp - prev) / (now - prevT)
-					local mv = mr.AssemblyLinearVelocity
-					local c = (v.X * dir.X + v.Z * dir.Z) - (mv.X * dir.X + mv.Z * dir.Z)
-					closing = closing * 0.4 + c * 0.6
-				end
-				prev, prevT = kp, now
-
-				local px = PING_COMP and math.min(pingMs, 250) or 0
-				local reach = (SPECIAL_RANGE[id] or RANGE) + px * 0.008
-				local lead = 0.3 + px / 2000
-				local nearR = math.min(reach, 7 + px * 0.01)
-				local tta = closing > 3 and math.max(0, dist - 4) / closing or math.huge
-				local go = (dist <= nearR or (closing > 3 and dist <= reach + 4 and tta <= lead)) and math.abs(off.Y) < 12
-				if go and kind == "H" then
-					go = closing > 10 or (dist <= 4.5 and now - t0 > 0.3)
-				end
-				if go and FACING and dist > 3.5 then
-					go = kr.CFrame.LookVector:Dot(dir) >= MIN_FACING or closing > 6
-				end
-				okFrames = go and okFrames + 1 or 0
-
-				if go and (okFrames >= 2 or dist <= 4 or tta <= 0.12) then
-					if now - (playerFire[plr] or 0) < 0.4 then break end
-					if canParry(true) then
-						playerFire[plr] = now
-						if not hasDagger(mch) then
-							local ok = AUTO_EQUIP and equipDagger()
-							if ok then
-								local w = os.clock()
-								while not hasDagger(mch) and os.clock() - w < 0.25 do RunService.Heartbeat:Wait() end
-							end
-							if not hasDagger(mch) then playerFire[plr] = nil; break end
+				local dist = (kr.Position - mr.Position).Magnitude
+				if dist <= (SPECIAL_RANGE[id] or RANGE) and canParry() then
+					if not hasDagger(mch) then
+						if AUTO_EQUIP and equipDagger() then
+							local w = os.clock()
+							while not hasDagger(mch) and os.clock() - w < 0.25 do RunService.Heartbeat:Wait() end
 						end
-						lockUntil = os.clock() + 0.3
-						if delay > 0 then task.wait(delay) end
-						fire()
-						if DEBUG then
-							print(string.format("[AutoParry] %s | dist %.1f | closing %.1f | ping %d", info.name, dist, closing, pingMs))
-						end
-						break
+						if not hasDagger(mch) then break end
 					end
+					lockUntil = os.clock() + 0.3
+					if delay > 0 then task.wait(delay) end
+					fire()
+					if DEBUG then print(string.format("[AutoParry] %s | dist %.1f", info.name, dist)) end
+					break
 				end
 				RunService.Heartbeat:Wait()
 			end
@@ -2669,26 +2624,25 @@ do
 		local id = anim and tostring(anim.AnimationId):match("%d+")
 		local info = id and known[id]
 		if not info then return end
-		if info.kind == "A" and tr.TimePosition > 0.5 then return end
-		if onCooldown() then return end
+		if not info.hold and tr.TimePosition > 0.6 then return end
 		watch(tr, plr, id, info)
 	end
 
 	local function hookAnimator(an, plr)
 		if hooked[an] then return end
 		hooked[an] = true
+		animOf[plr] = animOf[plr] or setmetatable({}, { __mode = "k" })
+		animOf[plr][an] = true
 		conns[#conns + 1] = an.AnimationPlayed:Connect(function(tr)
 			if alive and enabled and not ROLE_KILLER then consider(tr, plr) end
 		end)
 	end
 	local function hookChar(plr, char)
-		local hum = char:WaitForChild("Humanoid", 8)
-		if not hum then return end
-		local an = hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5)
-		if an then hookAnimator(an, plr) end
-		conns[#conns + 1] = hum.ChildAdded:Connect(function(c)
-			if c:IsA("Animator") then hookAnimator(c, plr) end
-		end)
+		local function try(d)
+			if d:IsA("Animator") then hookAnimator(d, plr) end
+		end
+		for _, d in ipairs(char:GetDescendants()) do try(d) end
+		conns[#conns + 1] = char.DescendantAdded:Connect(try)
 	end
 	local function hookPlayer(plr)
 		if plr == LP then return end
@@ -2697,7 +2651,7 @@ do
 	end
 	for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
 	conns[#conns + 1] = Players.PlayerAdded:Connect(hookPlayer)
-	conns[#conns + 1] = Players.PlayerRemoving:Connect(function(p) playerFire[p] = nil end)
+	conns[#conns + 1] = Players.PlayerRemoving:Connect(function(p) animOf[p] = nil end)
 
 	local scanAcc = 0
 	conns[#conns + 1] = RunService.Heartbeat:Connect(function(dt)
@@ -2705,18 +2659,15 @@ do
 		scanAcc = scanAcc + dt
 		if scanAcc < 0.1 then return end
 		scanAcc = 0
-		if onCooldown() then return end
-		local mch = LP.Character
-		local mr = mch and mch:FindFirstChild("HumanoidRootPart")
+		local mr = rootOf(LP.Character)
 		if not mr then return end
-		for _, p in ipairs(Players:GetPlayers()) do
-			local ch = p ~= LP and p.Character
-			local kr = ch and ch:FindFirstChild("HumanoidRootPart")
-			if kr and (kr.Position - mr.Position).Magnitude <= 40 then
-				local hum = ch:FindFirstChildOfClass("Humanoid")
-				local an = hum and hum:FindFirstChildOfClass("Animator")
-				if an then
-					for _, t in ipairs(an:GetPlayingAnimationTracks()) do consider(t, p) end
+		for p, set in pairs(animOf) do
+			local kr = rootOf(p.Character)
+			if kr and (kr.Position - mr.Position).Magnitude <= 45 then
+				for an in pairs(set) do
+					if an.Parent then
+						for _, t in ipairs(an:GetPlayingAnimationTracks()) do consider(t, p) end
+					end
 				end
 			end
 		end
@@ -2824,7 +2775,6 @@ do
 		end
 	end)
 end
-
 	-- ============================================================
 	-- 8. AUTO GENERATOR (logic asli + fix check normal/instant)
 	-- ============================================================
