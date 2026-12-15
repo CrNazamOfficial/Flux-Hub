@@ -7465,22 +7465,47 @@ local AR_MODES = {
 	["4:3 Stretched"] = 0.75,
 }
 local AR_Step
+
+local FS = { CF = nil, S = 1 }
+shared.FluxAR = FS
+shared.FluxProject = function(pos)
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+	local cf = cam.CFrame
+	local s = 1
+	if FS.CF then
+		cf = CFrame.new(cam.CFrame.Position) * FS.CF.Rotation
+		s = FS.S
+	end
+	local rel = cf:PointToObjectSpace(pos)
+	local d = -rel.Z
+	if d < 0.01 then return nil, d end
+	local vp = cam.ViewportSize
+	local t = math.tan(math.rad(cam.FieldOfView) / 2)
+	local nx = rel.X / d / (t * vp.X / vp.Y)
+	local ny = (rel.Y / s) / d / t
+	return Vector2.new(vp.X * (0.5 + nx / 2), vp.Y * (0.5 - ny / 2)), d
+end
+
 local function AR_Unbind()
 	if AR.Bound then
 		pcall(function() RunService:UnbindFromRenderStep(AR_NAME) end)
 		AR.Bound = false
 	end
+	FS.CF = nil
+	FS.S = 1
 end
 local function AR_Bind()
 	AR_Unbind()
 	if AR.Scale == 1 then return end
 	local ok = pcall(function()
 		RunService:BindToRenderStep(AR_NAME, Enum.RenderPriority.Camera.Value + 10, function()
-			if ROLE_KILLER then return end -- otomatis tidak aktif saat Killer
 			local cam = workspace.CurrentCamera
-			if cam then
-				cam.CFrame = cam.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, AR.Scale, 0, 0, 0, 1)
-			end
+			if not cam then return end
+			if ROLE_KILLER then FS.CF = nil; return end
+			FS.CF = cam.CFrame
+			FS.S = AR.Scale
+			cam.CFrame = cam.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, AR.Scale, 0, 0, 0, 1)
 		end)
 	end)
 	AR.Bound = ok
@@ -7488,9 +7513,86 @@ end
 local function AR_Refresh()
 	if AR.Enabled then AR_Bind() else AR_Unbind() end
 end
+
+-- tag generator dipindah ke ScreenGui supaya posisinya ikut stretch
+local AR_Known, AR_Prox, AR_TagGui = {}, {}, nil
+local function AR_Gui()
+	if AR_TagGui and AR_TagGui.Parent then return AR_TagGui end
+	AR_TagGui = make("ScreenGui", { Name = "FluxARTags", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 996, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, parentGui)
+	return AR_TagGui
+end
+local function AR_Release(bb)
+	local o = AR_Prox[bb]
+	if not o then return end
+	AR_Prox[bb] = nil
+	if bb.Parent and o.box.Parent then pcall(function() o.box.Parent = bb end) end
+	if bb.Parent then pcall(function() bb.Enabled = true end) end
+	pcall(function() o.holder:Destroy() end)
+end
+local function AR_TagStep()
+	local on = AR.Enabled and AR.Scale ~= 1 and not ROLE_KILLER and workspace.CurrentCamera ~= nil
+	for bb in pairs(AR_Known) do
+		if not bb.Parent then
+			AR_Known[bb] = nil
+			AR_Release(bb)
+		elseif not on then
+			AR_Release(bb)
+		else
+			local o = AR_Prox[bb]
+			if not o then
+				local box = bb:FindFirstChildWhichIsA("Frame")
+				if box then
+					local holder = make("Frame", { Name = "GenTag", Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, BorderSizePixel = 0 }, AR_Gui())
+					box.Parent = holder
+					bb.Enabled = false
+					o = { holder = holder, box = box }
+					AR_Prox[bb] = o
+				end
+			end
+			if o then
+				local ad = bb.Adornee
+				local sp, d
+				if ad and ad.Parent then sp, d = shared.FluxProject(ad.Position + bb.StudsOffsetWorldSpace) end
+				if sp and d <= bb.MaxDistance then
+					o.holder.Visible = true
+					o.holder.Position = UDim2.fromOffset(math.floor(sp.X), math.floor(sp.Y - o.box.AbsoluteSize.Y * 0.5 - 2))
+				else
+					o.holder.Visible = false
+				end
+			end
+		end
+	end
+end
+do
+	local scanned = false
+	workspace.DescendantAdded:Connect(function(d)
+		if d.Name == "GenESP_Tag" and d:IsA("BillboardGui") then AR_Known[d] = true end
+	end)
+	local function scan()
+		if scanned then return end
+		scanned = true
+		task.spawn(function()
+			for i, d in ipairs(workspace:GetDescendants()) do
+				if d.Name == "GenESP_Tag" and d:IsA("BillboardGui") then AR_Known[d] = true end
+				if i % 600 == 0 then task.wait() end
+			end
+		end)
+	end
+	pcall(function()
+		RunService:BindToRenderStep("FluxARTags", Enum.RenderPriority.Last.Value + 1, function() pcall(AR_TagStep) end)
+	end)
+	AR.Scan = scan
+	gui.Destroying:Connect(function()
+		pcall(function() RunService:UnbindFromRenderStep("FluxARTags") end)
+		AR_Unbind()
+		for bb in pairs(AR_Prox) do AR_Release(bb) end
+	end)
+end
+
 local AR_Row = Add("Aspect Ratio")
 local AR_Toggle = AR_Row:Toggle(false, function(state)
 	AR.Enabled = state
+	if state then AR.Scan() end
 	AR_Refresh()
 end)
 local AR_Drop = AR_Row:Dropdown({ "Default [ 16:9 ]", "16:10", "21:9", "4:3 Stretched" }, "Default [ 16:9 ]", function(v)
@@ -9281,7 +9383,6 @@ end)
 		end)
 	end
 
-
 -- ============================================================
 -- 11. SURVIVOR ESP
 -- ============================================================
@@ -9292,6 +9393,22 @@ local SE = {
 	Objs = setmetatable({}, { __mode = "k" }),
 	Watchdog = nil,
 }
+
+local SE_ICONS = {
+	parryingdagger = "85802014133833",
+	flashlight = "108968629853171",
+	twistoffate = "103208165004497",
+	monkeypaw = "101921281920920",
+	gate = "90613051217588",
+	motiontracker = "125386921291490",
+	shadowclone = "95462278056010",
+	bandage = "101496315611102",
+	riotshield = "121613249342389",
+	adrenalineshot = "110537874626450",
+	holywater = "115104278106216",
+	waxboundcandle = "135417172672486",
+}
+local SE_HUD = { Gui = nil, Items = {}, Frame = 0, Params = nil }
 
 local function SE_IsKiller(p)
 	if p == Players.LocalPlayer then return false end
@@ -9307,6 +9424,29 @@ local function SE_IsKiller(p)
 		if string.find(tn, "killer", 1, true) or string.find(tn, "murder", 1, true) then return true end
 	end
 	return false
+end
+
+local function SE_Norm(s)
+	return (string.gsub(string.lower(tostring(s)), "[^%w]", ""))
+end
+
+local function SE_ItemId(p)
+	local ch = p.Character
+	local cands = {}
+	local a = p:GetAttribute("EquippedItem")
+	if a then cands[#cands + 1] = a end
+	if ch then
+		local b = ch:GetAttribute("EquippedItem")
+		if b then cands[#cands + 1] = b end
+		for _, c in ipairs(ch:GetChildren()) do
+			if c:IsA("Tool") or c:IsA("Model") then cands[#cands + 1] = c.Name end
+		end
+	end
+	for _, n in ipairs(cands) do
+		local id = SE_ICONS[SE_Norm(n)]
+		if id then return id end
+	end
+	return nil
 end
 
 local function SE_Clear(p)
@@ -9373,10 +9513,144 @@ local function SE_Apply(p)
 	end))
 end
 
+-- ===== BAR HP + ICON ITEM =====
+local function SE_HudDrop(p)
+	local o = SE_HUD.Items[p]
+	if o then
+		SE_HUD.Items[p] = nil
+		pcall(function() o.f:Destroy() end)
+	end
+end
+
+local function SE_HudNew()
+	local f = make("Frame", { Name = "SurvHUD", Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false }, SE_HUD.Gui)
+	local icon = make("ImageLabel", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0, 0, 0, -4), Size = UDim2.fromOffset(30, 30), BackgroundColor3 = Color3.fromRGB(14, 14, 14), BorderSizePixel = 0, ScaleType = Enum.ScaleType.Fit, Visible = false }, f)
+	local ist = stroke(icon, Color3.fromRGB(10, 10, 10), 2, 0)
+	local bar = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(6, 70), BackgroundColor3 = Color3.fromRGB(22, 22, 24), BorderSizePixel = 0 }, f)
+	corner(bar, 2)
+	local bst = stroke(bar, Color3.fromRGB(72, 72, 78), 1.5, 0)
+	make("UIPadding", { PaddingTop = UDim.new(0, 1), PaddingBottom = UDim.new(0, 1), PaddingLeft = UDim.new(0, 1), PaddingRight = UDim.new(0, 1) }, bar)
+	local fill = make("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(30, 220, 40), BorderSizePixel = 0 }, bar)
+	corner(fill, 2)
+	return { f = f, icon = icon, ist = ist, bar = bar, bst = bst, fill = fill, a = 0, ratio = -1, img = nil, occ = false, k = false, kt = -10, idt = -10 }
+end
+
+local function SE_HpColor(r)
+	local red, yel, grn = Color3.fromRGB(235, 55, 50), Color3.fromRGB(240, 200, 40), Color3.fromRGB(30, 220, 40)
+	if r < 0.5 then return red:Lerp(yel, r * 2) end
+	return yel:Lerp(grn, (r - 0.5) * 2)
+end
+
+local function SE_HudStep(dt)
+	local cam = workspace.CurrentCamera
+	local proj = shared.FluxProject
+	if not cam or not proj then return end
+	local lp = Players.LocalPlayer
+	local now = os.clock()
+	local camPos = cam.CFrame.Position
+	local FSr = shared.FluxAR
+	local right = (FSr and FSr.CF) and FSr.CF.RightVector or cam.CFrame.RightVector
+	local k = UIS.small()
+	local BAR_H, BAR_W, ICON = math.floor(70 * k), math.max(4, math.floor(6 * k)), math.floor(30 * k)
+	SE_HUD.Frame = SE_HUD.Frame + 1
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp then
+			local o = SE_HUD.Items[p]
+			local show = false
+			local ch = p.Character
+			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+			local root = ch and ch:FindFirstChild("HumanoidRootPart")
+			if hum and root and hum.Health > 0 and (root.Position - camPos).Magnitude < 400 then
+				if not o then
+					o = SE_HudNew()
+					SE_HUD.Items[p] = o
+				end
+				if now - o.kt > 0.5 then
+					o.kt = now
+					o.k = SE_IsKiller(p)
+				end
+				if not o.k then
+					local pos = root.Position
+					local pc, dc = proj(pos)
+					local pl = proj(pos - right * 2.6)
+					if pc and pl and dc > 0 then
+						show = true
+						local gap = math.clamp(pc.X - pl.X, 20 * k, 48 * k)
+						o.f.Position = UDim2.fromOffset(math.floor(pc.X - gap), math.floor(pc.Y - BAR_H / 2))
+						o.bar.Size = UDim2.fromOffset(BAR_W, BAR_H)
+						o.icon.Size = UDim2.fromOffset(ICON, ICON)
+
+						local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+						if math.abs(ratio - o.ratio) > 0.003 then
+							o.ratio = ratio
+							o.fill.Size = UDim2.fromScale(1, ratio)
+							o.fill.BackgroundColor3 = SE_HpColor(ratio)
+						end
+
+						if now - o.idt > 0.25 then
+							o.idt = now
+							local id = SE_ItemId(p)
+							if id ~= o.img then
+								o.img = id
+								if id then o.icon.Image = "rbxassetid://" .. id end
+								o.icon.Visible = id ~= nil
+							end
+						end
+
+						if SE_HUD.Frame % 3 == 0 then
+							local prm = SE_HUD.Params
+							if not prm then
+								prm = RaycastParams.new()
+								prm.FilterType = Enum.RaycastFilterType.Exclude
+								prm.RespectCanCollide = true
+								SE_HUD.Params = prm
+							end
+							local ign = {}
+							for _, q in ipairs(Players:GetPlayers()) do
+								if q.Character then ign[#ign + 1] = q.Character end
+							end
+							prm.FilterDescendantsInstances = ign
+							o.occ = workspace:Raycast(camPos, pos - camPos, prm) ~= nil
+						end
+						local want = o.occ and 0.62 or 0
+						o.a = o.a + (want - o.a) * math.min(1, dt * 12)
+						local a = o.a
+						o.bar.BackgroundTransparency = a
+						o.fill.BackgroundTransparency = a
+						o.bst.Transparency = a
+						o.icon.ImageTransparency = a
+						o.icon.BackgroundTransparency = a
+						o.ist.Transparency = a
+					end
+				end
+			end
+			if o then o.f.Visible = show end
+		end
+	end
+end
+
+local function SE_HudStart()
+	if SE_HUD.Gui then return end
+	SE_HUD.Gui = make("ScreenGui", { Name = "FluxSurvivorHUD", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 996, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, parentGui)
+	pcall(function()
+		RunService:BindToRenderStep("FluxSurvivorHUD", Enum.RenderPriority.Last.Value + 1, function(dt) pcall(SE_HudStep, dt) end)
+	end)
+end
+
+local function SE_HudStop()
+	pcall(function() RunService:UnbindFromRenderStep("FluxSurvivorHUD") end)
+	for p in pairs(SE_HUD.Items) do SE_HudDrop(p) end
+	if SE_HUD.Gui then pcall(function() SE_HUD.Gui:Destroy() end); SE_HUD.Gui = nil end
+end
+
+Players.PlayerRemoving:Connect(SE_HudDrop)
+gui.Destroying:Connect(SE_HudStop)
+
 local SE_Row = Add("Survivor Esp")
 local SE_Toggle = SE_Row:Toggle(false, function(state)
 	SE.Enabled = state
 	if state then
+		SE_HudStart()
 		for _, p in ipairs(Players:GetPlayers()) do SE_Apply(p) end
 		table.insert(SE.Conns, Players.PlayerAdded:Connect(SE_Apply))
 		SE.Watchdog = task.spawn(function()
@@ -9396,6 +9670,7 @@ local SE_Toggle = SE_Row:Toggle(false, function(state)
 			end
 		end)
 	else
+		SE_HudStop()
 		if SE.Watchdog then pcall(function() task.cancel(SE.Watchdog) end); SE.Watchdog = nil end
 		for _, c in ipairs(SE.Conns) do pcall(function() c:Disconnect() end) end
 		SE.Conns = {}
@@ -9416,7 +9691,6 @@ SE_Toggle.Color = SE_Row:Color(SE.Color, function(c)
 		end)
 	end
 end)
-
 
 -- ============================================================
 -- HIDE NICKNAME + HIDE PROFIL + CUSTOM FAKE NICKNAME
