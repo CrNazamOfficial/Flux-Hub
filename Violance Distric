@@ -7465,22 +7465,47 @@ local AR_MODES = {
 	["4:3 Stretched"] = 0.75,
 }
 local AR_Step
+
+local FS = { CF = nil, S = 1 }
+shared.FluxAR = FS
+shared.FluxProject = function(pos)
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+	local cf = cam.CFrame
+	local s = 1
+	if FS.CF then
+		cf = CFrame.new(cam.CFrame.Position) * FS.CF.Rotation
+		s = FS.S
+	end
+	local rel = cf:PointToObjectSpace(pos)
+	local d = -rel.Z
+	if d < 0.01 then return nil, d end
+	local vp = cam.ViewportSize
+	local t = math.tan(math.rad(cam.FieldOfView) / 2)
+	local nx = rel.X / d / (t * vp.X / vp.Y)
+	local ny = (rel.Y / s) / d / t
+	return Vector2.new(vp.X * (0.5 + nx / 2), vp.Y * (0.5 - ny / 2)), d
+end
+
 local function AR_Unbind()
 	if AR.Bound then
 		pcall(function() RunService:UnbindFromRenderStep(AR_NAME) end)
 		AR.Bound = false
 	end
+	FS.CF = nil
+	FS.S = 1
 end
 local function AR_Bind()
 	AR_Unbind()
 	if AR.Scale == 1 then return end
 	local ok = pcall(function()
 		RunService:BindToRenderStep(AR_NAME, Enum.RenderPriority.Camera.Value + 10, function()
-			if ROLE_KILLER then return end -- otomatis tidak aktif saat Killer
 			local cam = workspace.CurrentCamera
-			if cam then
-				cam.CFrame = cam.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, AR.Scale, 0, 0, 0, 1)
-			end
+			if not cam then return end
+			if ROLE_KILLER then FS.CF = nil; return end
+			FS.CF = cam.CFrame
+			FS.S = AR.Scale
+			cam.CFrame = cam.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, AR.Scale, 0, 0, 0, 1)
 		end)
 	end)
 	AR.Bound = ok
@@ -7488,9 +7513,85 @@ end
 local function AR_Refresh()
 	if AR.Enabled then AR_Bind() else AR_Unbind() end
 end
+
+local AR_Known, AR_Prox, AR_TagGui = {}, {}, nil
+local function AR_Gui()
+	if AR_TagGui and AR_TagGui.Parent then return AR_TagGui end
+	AR_TagGui = make("ScreenGui", { Name = "FluxARTags", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 996, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, parentGui)
+	return AR_TagGui
+end
+local function AR_Release(bb)
+	local o = AR_Prox[bb]
+	if not o then return end
+	AR_Prox[bb] = nil
+	if bb.Parent and o.box.Parent then pcall(function() o.box.Parent = bb end) end
+	if bb.Parent then pcall(function() bb.Enabled = true end) end
+	pcall(function() o.holder:Destroy() end)
+end
+local function AR_TagStep()
+	local on = AR.Enabled and AR.Scale ~= 1 and not ROLE_KILLER and workspace.CurrentCamera ~= nil
+	for bb in pairs(AR_Known) do
+		if not bb.Parent then
+			AR_Known[bb] = nil
+			AR_Release(bb)
+		elseif not on then
+			AR_Release(bb)
+		else
+			local o = AR_Prox[bb]
+			if not o then
+				local box = bb:FindFirstChildWhichIsA("Frame")
+				if box then
+					local holder = make("Frame", { Name = "GenTag", Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, BorderSizePixel = 0 }, AR_Gui())
+					box.Parent = holder
+					bb.Enabled = false
+					o = { holder = holder, box = box }
+					AR_Prox[bb] = o
+				end
+			end
+			if o then
+				local ad = bb.Adornee
+				local sp, d
+				if ad and ad.Parent then sp, d = shared.FluxProject(ad.Position + bb.StudsOffsetWorldSpace) end
+				if sp and d <= bb.MaxDistance then
+					o.holder.Visible = true
+					o.holder.Position = UDim2.fromOffset(math.floor(sp.X), math.floor(sp.Y - o.box.AbsoluteSize.Y * 0.5 - 2))
+				else
+					o.holder.Visible = false
+				end
+			end
+		end
+	end
+end
+do
+	local scanned = false
+	workspace.DescendantAdded:Connect(function(d)
+		if d.Name == "GenESP_Tag" and d:IsA("BillboardGui") then AR_Known[d] = true end
+	end)
+	local function scan()
+		if scanned then return end
+		scanned = true
+		task.spawn(function()
+			for i, d in ipairs(workspace:GetDescendants()) do
+				if d.Name == "GenESP_Tag" and d:IsA("BillboardGui") then AR_Known[d] = true end
+				if i % 600 == 0 then task.wait() end
+			end
+		end)
+	end
+	pcall(function()
+		RunService:BindToRenderStep("FluxARTags", Enum.RenderPriority.Last.Value + 1, function() pcall(AR_TagStep) end)
+	end)
+	AR.Scan = scan
+	gui.Destroying:Connect(function()
+		pcall(function() RunService:UnbindFromRenderStep("FluxARTags") end)
+		AR_Unbind()
+		for bb in pairs(AR_Prox) do AR_Release(bb) end
+	end)
+end
+
 local AR_Row = Add("Aspect Ratio")
 local AR_Toggle = AR_Row:Toggle(false, function(state)
 	AR.Enabled = state
+	if state then AR.Scan() end
 	AR_Refresh()
 end)
 local AR_Drop = AR_Row:Dropdown({ "Default [ 16:9 ]", "16:10", "21:9", "4:3 Stretched" }, "Default [ 16:9 ]", function(v)
@@ -7504,7 +7605,6 @@ AR_Step = AR_Row:Stepper({ Min = 0.1, Max = 10, Step = 0.1, Decimals = 1, Defaul
 	AR_Refresh()
 end)
 AR_Toggle.Extras = { AR_Drop, AR_Step }
-
 -- Camera DBD
 do
 	local LP = Players.LocalPlayer
@@ -9281,7 +9381,6 @@ end)
 		end)
 	end
 
-
 -- ============================================================
 -- 11. SURVIVOR ESP
 -- ============================================================
@@ -9343,8 +9442,12 @@ local function SE_ItemId(p)
 		end
 	end
 	for _, n in ipairs(cands) do
-		local id = SE_ICONS[SE_Norm(n)]
+		local nn = SE_Norm(n)
+		local id = SE_ICONS[nn]
 		if id then return id end
+		for key, v in pairs(SE_ICONS) do
+			if string.find(nn, key, 1, true) then return v end
+		end
 	end
 	return nil
 end
@@ -9413,7 +9516,6 @@ local function SE_Apply(p)
 	end))
 end
 
--- ===== BAR HP + ICON ITEM (gaya sama dengan bar generator) =====
 local function SE_HudDrop(p)
 	local o = SE_HUD.Items[p]
 	if o then
@@ -9422,10 +9524,10 @@ local function SE_HudDrop(p)
 	end
 end
 
+local SE_RED, SE_YEL, SE_GRN = Color3.fromRGB(235, 94, 40), Color3.fromRGB(247, 197, 65), Color3.fromRGB(38, 194, 129)
 local function SE_HpColor(r)
-	local red, yel, grn = GE_CFG.COL_START, GE_CFG.COL_MID, GE_CFG.COL_END
-	if r < 0.5 then return red:Lerp(yel, r * 2) end
-	return yel:Lerp(grn, (r - 0.5) * 2)
+	if r < 0.5 then return SE_RED:Lerp(SE_YEL, r * 2) end
+	return SE_YEL:Lerp(SE_GRN, (r - 0.5) * 2)
 end
 
 local function SE_HudNew()
@@ -9445,8 +9547,12 @@ end
 
 local function SE_HudStep(dt)
 	local cam = workspace.CurrentCamera
-	local proj = shared.FluxProject
-	if not cam or not proj then return end
+	if not cam then return end
+	local proj = shared.FluxProject or function(pos)
+		local v = cam:WorldToViewportPoint(pos)
+		if v.Z <= 0 then return nil end
+		return Vector2.new(v.X, v.Y), v.Z
+	end
 	local lp = Players.LocalPlayer
 	local now = os.clock()
 	local camPos = cam.CFrame.Position
@@ -9528,7 +9634,10 @@ local function SE_HudStart()
 	if SE_HUD.Gui then return end
 	SE_HUD.Gui = make("ScreenGui", { Name = "FluxSurvivorHUD", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 996, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, parentGui)
 	pcall(function()
-		RunService:BindToRenderStep("FluxSurvivorHUD", Enum.RenderPriority.Last.Value + 1, function(dt) pcall(SE_HudStep, dt) end)
+		RunService:BindToRenderStep("FluxSurvivorHUD", Enum.RenderPriority.Last.Value + 1, function(dt)
+			local ok, err = pcall(SE_HudStep, dt)
+			if not ok then warn("[SurvHUD] " .. tostring(err)) end
+		end)
 	end)
 end
 
