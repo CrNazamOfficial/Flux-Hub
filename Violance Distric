@@ -7458,6 +7458,7 @@ end
 
 local AR = { Enabled = false, Mode = "Default [ 16:9 ]", Scale = 1, Bound = false }
 local AR_NAME = "FluxAspectRatio"
+local AR_FLIP = false
 local AR_MODES = {
 	["Default [ 16:9 ]"] = 1,
 	["16:10"] = 0.9,
@@ -7475,7 +7476,7 @@ shared.FluxProject = function(pos)
 	local s = 1
 	if FS.CF then
 		cf = CFrame.new(cam.CFrame.Position) * FS.CF.Rotation
-		s = FS.S
+		s = AR_FLIP and (1 / FS.S) or FS.S
 	end
 	local rel = cf:PointToObjectSpace(pos)
 	local d = -rel.Z
@@ -7483,7 +7484,7 @@ shared.FluxProject = function(pos)
 	local vp = cam.ViewportSize
 	local t = math.tan(math.rad(cam.FieldOfView) / 2)
 	local nx = rel.X / d / (t * vp.X / vp.Y)
-	local ny = (rel.Y / s) / d / t
+	local ny = (rel.Y * s) / d / t
 	return Vector2.new(vp.X * (0.5 + nx / 2), vp.Y * (0.5 - ny / 2)), d
 end
 
@@ -7605,6 +7606,7 @@ AR_Step = AR_Row:Stepper({ Min = 0.1, Max = 10, Step = 0.1, Decimals = 1, Defaul
 	AR_Refresh()
 end)
 AR_Toggle.Extras = { AR_Drop, AR_Step }
+
 -- Camera DBD
 do
 	local LP = Players.LocalPlayer
@@ -8173,7 +8175,6 @@ end)
 	end)
 	LF_Toggle.Extras = { LF_Row:Stepper({ Min = 40, Max = 140, Step = 1, Default = 70 }, function(v) LF.Value = v; if LF.Enabled then LF_Set(v) end end) }
 
-
 -- ============================================================
 -- 2. GENERATOR ESP + PROGRESS
 -- ============================================================
@@ -8184,7 +8185,7 @@ local GE_CFG = {
 	COL_MID = Color3.fromRGB(247, 197, 65),
 	COL_END = Color3.fromRGB(38, 194, 129),
 	W = 52,
-	H = 12,
+	H = 8,
 	MAX_DIST = 500,
 }
 local function GE_Color(p)
@@ -8245,7 +8246,7 @@ local function GE_Apply(obj)
 	stroke(box, C.TabActive, 1).LineJoinMode = Enum.LineJoinMode.Miter
 	local rail = make("Frame", { Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundTransparency = 1, BorderSizePixel = 0 }, box)
 	local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = GE_CFG.COL_START:Lerp(C.Window, 0.55), BorderSizePixel = 0 }, rail)
-	local num = make("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, Text = "0%", TextSize = 9, TextColor3 = GE_CFG.COL_START, TextStrokeTransparency = 0.3, ZIndex = 2 }, box)
+	local num = make("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, Text = "0%", TextSize = 8, TextColor3 = GE_CFG.COL_START, TextStrokeTransparency = 0.3, ZIndex = 2 }, box)
 	local sc = make("UIScale", {}, box)
 	UIS.bind(sc, 1)
 
@@ -8313,7 +8314,6 @@ GE_Toggle.Color = GE_Row:Color(GE_CFG.COLOR, function(c)
 		o.hl.OutlineColor = c
 	end
 end)
-
 
 -- ============================================================
 -- 15. SCP ESP
@@ -9407,7 +9407,7 @@ local SE_ICONS = {
 	waxboundcandle = "135417172672486",
 }
 local SE_HUD = { Gui = nil, Items = {}, Frame = 0, Params = nil }
-local SE_BAR_W, SE_BAR_H, SE_ICON, SE_OFFSET = 12, 56, 30, 34
+local SE_BAR_W, SE_BAR_H, SE_ICON, SE_OFFSET = 5, 50, 28, 30
 
 local function SE_IsKiller(p)
 	if p == Players.LocalPlayer then return false end
