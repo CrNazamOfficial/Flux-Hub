@@ -3607,9 +3607,44 @@ do
 	local LEG = math.rad(35)
 	local FREQ = 6
 	local FACE_CAMERA_MAJU = true
+	local TURN = 1
+	local LEAN = math.rad(8)
+	local ROLL = math.rad(5)
+	local ARM = math.rad(30)
+	local TWIST = math.rad(12)
+	local HEAD = 0.6
+	local SAVE_FILE = "FluxHub_Moonwalk.json"
 	local WIN_W, WIN_H = 240, 204
 
-	local MW = { Enabled = false, Open = false, Stack = {}, Held = {}, Btns = {}, Conn = nil, Saved = nil, Hips = nil, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Phase = 0, Ramp = 0, Seed = 0 }
+	local MW = { Enabled = false, Open = false, Stack = {}, Held = {}, Btns = {}, Conn = nil, Saved = nil, Joints = nil, Steer = 0, SteerV = 0, Lean = 0, LeanV = 0, Pos = nil, LastKiller = false, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Phase = 0, Ramp = 0, Seed = 0 }
+
+	local function saveCfg()
+		if type(writefile) ~= "function" then return false end
+		local data = { gap = MW.Gap, btn = MW.Btn }
+		local c = MW.Container
+		if c and MW.ScaleObj then
+			local vp = viewportSize()
+			local k = MW.ScaleObj.Scale
+			data.fx = (c.Position.X.Offset + c.Size.X.Offset * k / 2) / math.max(vp.X, 1)
+			data.fy = (c.Position.Y.Offset + c.Size.Y.Offset * k / 2) / math.max(vp.Y, 1)
+		elseif MW.Pos then
+			data.fx, data.fy = MW.Pos.fx, MW.Pos.fy
+		end
+		return pcall(function() writefile(SAVE_FILE, HttpService:JSONEncode(data)) end)
+	end
+	local function loadCfg()
+		if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+		local okE, exists = pcall(isfile, SAVE_FILE)
+		if not okE or not exists then return end
+		local ok, raw = pcall(readfile, SAVE_FILE)
+		if not ok or type(raw) ~= "string" then return end
+		local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
+		if not ok2 or type(data) ~= "table" then return end
+		MW.Gap = math.clamp(tonumber(data.gap) or MW.Gap, 0, 100)
+		MW.Btn = math.clamp(tonumber(data.btn) or MW.Btn, 30, 120)
+		if tonumber(data.fx) and tonumber(data.fy) then MW.Pos = { fx = tonumber(data.fx), fy = tonumber(data.fy) } end
+	end
+	loadCfg()
 
 	local function dims() return MW.Btn, MW.Btn * 2 + MW.Gap end
 	local function wrap(a) return (a + math.pi) % (2 * math.pi) - math.pi end
@@ -3628,35 +3663,47 @@ do
 		if f.Magnitude < 0.01 then return nil end
 		return f.Unit
 	end
-	local function hipAxis(c0)
+	local function pickAxis(c0, w)
 		local best, bd = Vector3.xAxis, 0
 		for _, a in ipairs({ Vector3.xAxis, Vector3.yAxis, Vector3.zAxis }) do
-			local d = c0:VectorToWorldSpace(a):Dot(Vector3.xAxis)
+			local d = c0:VectorToWorldSpace(a):Dot(w)
 			if math.abs(d) > math.abs(bd) then best, bd = a, d end
 		end
 		if bd < 0 then return -best end
 		return best
 	end
-	local function findHips(char)
-		local lh = char:FindFirstChild("LeftHip", true) or char:FindFirstChild("Left Hip", true)
-		local rh = char:FindFirstChild("RightHip", true) or char:FindFirstChild("Right Hip", true)
-		if lh and rh and lh:IsA("Motor6D") and rh:IsA("Motor6D") then
-			return { L = lh, LC = lh.C0, LA = hipAxis(lh.C0), R = rh, RC = rh.C0, RA = hipAxis(rh.C0) }
+	local function motor(char, ...)
+		for _, n in ipairs({ ... }) do
+			local m = char:FindFirstChild(n, true)
+			if m and m:IsA("Motor6D") then return m end
 		end
 		return nil
 	end
-	local function restoreHips()
-		local h = MW.Hips
-		MW.Hips = nil
-		if h then
-			pcall(function()
-				if h.L.Parent then h.L.C0 = h.LC end
-				if h.R.Parent then h.R.C0 = h.RC end
-			end)
+	local function joint(m, w)
+		if not m then return nil end
+		return { m = m, c = m.C0, a = pickAxis(m.C0, w) }
+	end
+	local function findJoints(char)
+		return {
+			LH = joint(motor(char, "LeftHip", "Left Hip"), Vector3.xAxis),
+			RH = joint(motor(char, "RightHip", "Right Hip"), Vector3.xAxis),
+			LS = joint(motor(char, "LeftShoulder", "Left Shoulder"), Vector3.xAxis),
+			RS = joint(motor(char, "RightShoulder", "Right Shoulder"), Vector3.xAxis),
+			WA = joint(motor(char, "Waist"), Vector3.yAxis),
+			NK = joint(motor(char, "Neck"), Vector3.yAxis),
+		}
+	end
+	local function restoreJoints()
+		local J = MW.Joints
+		MW.Joints = nil
+		if J then
+			for _, e in pairs(J) do
+				pcall(function() if e.m.Parent then e.m.C0 = e.c end end)
+			end
 		end
 	end
 	local function restore()
-		restoreHips()
+		restoreJoints()
 		local s = MW.Saved
 		MW.Saved = nil
 		if s and s.Hum and s.Hum.Parent then
@@ -3666,10 +3713,16 @@ do
 			end)
 		end
 	end
+	local clearHeld
 
 	local function step(dt)
 		dt = math.min(dt, 0.05)
-		local mode = MW.Stack[#MW.Stack]
+		if MW.LastKiller ~= ROLE_KILLER then
+			MW.LastKiller = ROLE_KILLER
+			if ROLE_KILLER then clearHeld() end
+			if MW.Container then MW.Container.Visible = (MW.Enabled and not ROLE_KILLER) or MW.Open end
+		end
+		local mode = (not ROLE_KILLER) and MW.Stack[#MW.Stack] or nil
 		local char = LP.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -3680,11 +3733,13 @@ do
 		if not MW.Saved or MW.Saved.Hum ~= hum then
 			restore()
 			MW.Saved = { Hum = hum, Speed = hum.WalkSpeed, Auto = hum.AutoRotate }
-			MW.Hips = findHips(char)
+			MW.Joints = findJoints(char)
 			local l = hrp.CFrame.LookVector
 			MW.Yaw = math.atan2(-l.X, -l.Z)
 			MW.YawV = 0
 			MW.Off, MW.OffV = 0, 0
+			MW.Steer, MW.SteerV = 0, 0
+			MW.Lean, MW.LeanV = 0, 0
 			MW.Phase = math.random() * math.pi * 2
 			MW.Ramp = 0
 			MW.Seed = math.random() * 100
@@ -3692,10 +3747,23 @@ do
 		hum.AutoRotate = false
 		if hum.WalkSpeed ~= SPEED then hum.WalkSpeed = SPEED end
 
+		local cam = workspace.CurrentCamera
+		local rf = nil
+		if cam then
+			local r = cam.CFrame.RightVector
+			local v = Vector3.new(r.X, 0, r.Z)
+			if v.Magnitude > 0.01 then rf = v.Unit end
+		end
+		local mv = hum.MoveDirection
+		local fm = Vector3.new(mv.X, 0, mv.Z)
+		local side = 0
+		if rf and fm.Magnitude > 0.1 then side = math.clamp(fm.Unit:Dot(rf), -1, 1) end
+		MW.Steer, MW.SteerV = spring(MW.Steer, MW.SteerV, -math.asin(side), 14, dt)
+
 		local f = camFlat()
 		if f then
 			local faceCam = (mode == "maju") == FACE_CAMERA_MAJU
-			local target = yawOf(faceCam and -f or f)
+			local target = yawOf(faceCam and -f or f) + (faceCam and 1 or -1) * MW.Steer * TURN
 			local d = wrap(MW.Yaw - target)
 			local nd, nv = spring(d, MW.YawV, 0, 22, dt)
 			MW.Yaw = target + nd
@@ -3709,19 +3777,28 @@ do
 		MW.Ramp = math.min(1, MW.Ramp + dt * 7)
 		local want = math.clamp(math.sin(MW.Phase) * 1.35, -1, 1) * amp * MW.Ramp
 		MW.Off, MW.OffV = spring(MW.Off, MW.OffV, want, 38, dt)
+		MW.Lean, MW.LeanV = spring(MW.Lean, MW.LeanV, side * LEAN * MW.Ramp, 16, dt)
 
-		hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, MW.Yaw + MW.Off, 0)
+		local n = math.clamp(MW.Off / AMP, -1.25, 1.25)
+		local tilt = CFrame.identity
+		if rf and math.abs(MW.Lean) > 0.0001 then
+			tilt = CFrame.fromAxisAngle(Vector3.yAxis:Cross(rf), MW.Lean)
+		end
+		hrp.CFrame = CFrame.new(hrp.Position) * tilt * CFrame.Angles(0, MW.Yaw + MW.Off, 0) * CFrame.Angles(0, 0, n * ROLL)
 		hrp.AssemblyAngularVelocity = Vector3.zero
 
-		local h = MW.Hips
-		if h then
-			if h.L.Parent and h.R.Parent then
-				local sw = math.clamp(MW.Off / AMP, -1.25, 1.25) * LEG
-				h.L.C0 = h.LC * CFrame.fromAxisAngle(h.LA, sw)
-				h.R.C0 = h.RC * CFrame.fromAxisAngle(h.RA, -sw)
-			else
-				MW.Hips = nil
+		local J = MW.Joints
+		if J then
+			local function set(e, ang)
+				if e and e.m.Parent then e.m.C0 = e.c * CFrame.fromAxisAngle(e.a, ang) end
 			end
+			local tw = -n * TWIST
+			set(J.LH, n * LEG)
+			set(J.RH, -n * LEG)
+			set(J.LS, -n * ARM)
+			set(J.RS, n * ARM)
+			set(J.WA, tw)
+			set(J.NK, -(MW.Off + tw) * HEAD)
 		end
 	end
 
@@ -3750,7 +3827,7 @@ do
 			end
 		end))
 	end
-	local function clearHeld()
+	function clearHeld()
 		for mode, input in pairs(MW.Held) do releaseMode(mode, input) end
 		MW.Stack = {}
 	end
@@ -3783,13 +3860,20 @@ do
 		UIS.bind(MW.ScaleObj, 1, w, h)
 		MW.E = UIS.bound[#UIS.bound]
 		MW.Container = c
+		if MW.Pos then
+			local k = MW.ScaleObj.Scale
+			local hw, hh = w * k / 2, h * k / 2
+			local cx = math.clamp(MW.Pos.fx * vp.X, hw, math.max(vp.X - hw, hw))
+			local cy = math.clamp(MW.Pos.fy * vp.Y, hh, math.max(vp.Y - hh, hh))
+			c.Position = UDim2.fromOffset(cx - hw, cy - hh)
+		end
 		local handles = {}
 		for i, def in ipairs({ { "maju", ICON_MAJU }, { "mundur", ICON_MUNDUR } }) do
 			local b = make("ImageButton", { Name = def[1], AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, (i - 1) * (MW.Btn + MW.Gap)), Size = UDim2.fromOffset(MW.Btn, MW.Btn), BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Image = def[2], ScaleType = Enum.ScaleType.Fit, ZIndex = 36 }, c)
 			MW.Btns[def[1]] = b
 			handles[#handles + 1] = b
 			track(b.InputBegan:Connect(function(input)
-				if not isPressInput(input) or MW.Open or not MW.Enabled then return end
+				if not isPressInput(input) or MW.Open or not MW.Enabled or ROLE_KILLER then return end
 				pressMode(def[1], input)
 			end))
 		end
@@ -3810,7 +3894,7 @@ do
 	end
 
 	local function refresh()
-		local show = MW.Enabled or MW.Open
+		local show = (MW.Enabled and not ROLE_KILLER) or MW.Open
 		if show then build(); layout() end
 		if MW.Container then MW.Container.Visible = show end
 		if MW.Enabled then
@@ -3863,12 +3947,12 @@ do
 		track(box.FocusLost:Connect(function() set(box.Text) end))
 	end
 
-	stepRow(56, "Jarak Tombol", 0, 100, 4, 16, function(v) MW.Gap = v; layout() end)
-	stepRow(92, "Ukuran Tombol", 30, 120, 4, 56, function(v) MW.Btn = v; layout() end)
+	stepRow(56, "Jarak Tombol", 0, 100, 4, MW.Gap, function(v) MW.Gap = v; layout() end)
+	stepRow(92, "Ukuran Tombol", 30, 120, 4, MW.Btn, function(v) MW.Btn = v; layout() end)
 
 	make("TextLabel", { Position = UDim2.new(0, 16, 0, 130), Size = UDim2.new(1, -32, 0, 26), BackgroundTransparency = 1, Text = "Tombol bisa digeser selama jendela ini terbuka", TextColor3 = C.TextDim, Font = Enum.Font.GothamMedium, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 46 }, Win)
 
-	local closeB = make("TextButton", { Position = UDim2.new(0, 16, 1, -44), Size = UDim2.new(1, -32, 0, 30), BackgroundColor3 = C.Accent, BorderSizePixel = 0, AutoButtonColor = false, Text = "Close", TextColor3 = C.Window, Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 46 }, Win)
+	local closeB = make("TextButton", { Position = UDim2.new(0, 16, 1, -44), Size = UDim2.new(1, -32, 0, 30), BackgroundColor3 = C.Accent, BorderSizePixel = 0, AutoButtonColor = false, Text = "Save & Close", TextColor3 = C.Window, Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 46 }, Win)
 	corner(closeB, 8)
 	hoverEffect(closeB, 0, 0.12, 0.25)
 
@@ -3883,7 +3967,7 @@ do
 		refresh()
 	end
 
-	track(closeB.MouseButton1Click:Connect(function() playClick(); setOpen(false) end))
+	track(closeB.MouseButton1Click:Connect(function() playClick(); saveCfg(); setOpen(false) end))
 
 	pcall(function()
 		gui.Destroying:Connect(function()
