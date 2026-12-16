@@ -2387,7 +2387,7 @@ do
 	end)
 end
 
--- 7. AUTO PARRY v8
+-- 7. AUTO PARRY v10
 do
 	local CollectionService = game:GetService("CollectionService")
 	local LP = Players.LocalPlayer
@@ -2406,8 +2406,10 @@ do
 	local DEBUG = false
 	local KILLER_MARKER = "Lookscriptkiller"
 	local NAME_DETECT = true
-	local NAME_KEYS = { "lunge", "hold", "attack", "swing" }
-	local ARM_MARGIN = 4
+	local NAME_KEYS = { "lunge", "attack" }
+	local ARM_MARGIN = 6
+	local EARLY = 0.2
+	local BUTTON_TAP = true
 	local STUCK_TIME = 6
 
 	local KNOWN = {
@@ -2451,6 +2453,9 @@ do
 		{ "122812055447896", "Veil lunge" },
 		{ "78935059863801", "Lama 78935" },
 		{ "109402730355822", "Lama 10940" },
+		{ "100014992013740", "Abyss s1 hub" },
+		{ "88848807662765", "Hidden s2 hub" },
+		{ "123809268724645", "Hidden s2 hub 2" },
 	}
 
 	local known = {}
@@ -2459,7 +2464,7 @@ do
 		for _, v in ipairs(list) do
 			if not known[v[1]] then
 				local n = v[2]:lower()
-				known[v[1]] = { name = v[2], hold = (n:find("hold", 1, true) or n:find("lunge", 1, true)) ~= nil }
+				known[v[1]] = { name = v[2], hold = n:find("lunge", 1, true) ~= nil }
 			end
 		end
 	end
@@ -2580,12 +2585,22 @@ do
 		return false
 	end
 
-	local function fire()
+	local parryRemote
+	local function getParryRemote()
+		if parryRemote and parryRemote.Parent then return parryRemote end
+		local ok, r = pcall(function() return ReplicatedStorage.Remotes.Items["Parrying Dagger"].parry end)
+		parryRemote = ok and r or nil
+		return parryRemote
+	end
+	task.spawn(getParryRemote)
+
+	local function tapButton()
 		local sm = playerGui:FindFirstChild("Survivor-mob")
 		local ctl = sm and sm:FindFirstChild("Controls")
 		local b = ctl and ctl:FindFirstChild("Gui-mob")
+		if not b then return 0 end
 		local n = 0
-		if b and getconnections then
+		if getconnections then
 			local ok, list = pcall(getconnections, b.MouseButton1Down)
 			if ok and list then
 				for _, c in ipairs(list) do
@@ -2594,24 +2609,38 @@ do
 				end
 			end
 		end
-		if n == 0 and b and firesignal then
-			if pcall(firesignal, b.MouseButton1Down) then n = 1 end
-		end
-		if n > 0 then return end
+		if n == 0 and firesignal and pcall(firesignal, b.MouseButton1Down) then n = 1 end
+		task.delay(0.01, function()
+			if getconnections then
+				local ok, list = pcall(getconnections, b.MouseButton1Up)
+				if ok and list then
+					for _, c in ipairs(list) do
+						local f = c.Function
+						if f then task.spawn(f) end
+					end
+					return
+				end
+			end
+			if firesignal then pcall(firesignal, b.MouseButton1Up) end
+		end)
+		return n
+	end
+
+	local function fire()
+		local sent = false
+		local r = getParryRemote()
+		if r then sent = pcall(r.FireServer, r) end
+		local n = 0
+		if BUTTON_TAP or not sent then n = tapButton() end
+		if sent or n > 0 then return end
 		local char = LP.Character
 		if char then
 			for _, v in ipairs(char:GetChildren()) do
 				if v:IsA("Tool") and v.Name:lower():find("parry", 1, true) then
 					pcall(function() v:Activate() end)
-					n = n + 1
 					break
 				end
 			end
-		end
-		if n == 0 then
-			pcall(function()
-				ReplicatedStorage.Remotes.Items["Parrying Dagger"].parry:FireServer()
-			end)
 		end
 	end
 
@@ -2644,17 +2673,12 @@ do
 		return ch ~= nil and ch:FindFirstChild(KILLER_MARKER, true) ~= nil
 	end
 
-	local function press()
-		local mch = LP.Character
-		if not mch then return false end
-		if not hasDagger(mch) then
-			if not (AUTO_EQUIP and equipDagger()) then return false end
-			local w = os.clock()
-			while not hasDagger(mch) and os.clock() - w < 0.25 do RunService.Heartbeat:Wait() end
-			if not hasDagger(mch) then return false end
-		end
-		fire()
-		return true
+	local function afterPress(rec, dist)
+		pressAt = os.clock()
+		if DEBUG then print(string.format("[AutoParry] %s | dist %.1f | ping %d ms", rec.name, dist, ping * 1000)) end
+		task.delay(0.7, function()
+			if alive and resultAt < pressAt and dimNow() ~= true then clearReady() end
+		end)
 	end
 
 	local function tryPress(rec, kr, mr, now, dist)
@@ -2670,18 +2694,27 @@ do
 		rec.fires = rec.fires + 1
 		lg.n = lg.n + 1
 		lockUntil = now + REFIRE
+		local mch = LP.Character
+		if mch and hasDagger(mch) then
+			fire()
+			afterPress(rec, dist)
+			return
+		end
 		task.spawn(function()
-			if not press() then
+			local ok = false
+			if AUTO_EQUIP and equipDagger() then
+				local w = os.clock()
+				while not hasDagger(mch) and os.clock() - w < 0.25 do RunService.Heartbeat:Wait() end
+				ok = hasDagger(mch)
+			end
+			if not ok then
 				rec.fires = rec.fires - 1
 				lg.n = lg.n - 1
 				lockUntil = 0
 				return
 			end
-			pressAt = os.clock()
-			if DEBUG then print(string.format("[AutoParry] %s | dist %.1f | ping %d ms", rec.name, dist, ping * 1000)) end
-			task.delay(0.7, function()
-				if alive and resultAt < pressAt and dimNow() ~= true then clearReady() end
-			end)
+			fire()
+			afterPress(rec, dist)
 		end)
 	end
 
@@ -2714,7 +2747,7 @@ do
 				rec.cl = (rec.cl or 0) * 0.5 + c * 0.5
 			end
 			rec.pp, rec.pt = kp, now
-			if (rec.cl or 0) > 0 then eff = dist - rec.cl * ping end
+			if (rec.cl or 0) > 0 then eff = dist - rec.cl * (ping + EARLY) end
 		end
 		local range = SPECIAL_RANGE[rec.id] or RANGE
 		local inRange = dist <= range
@@ -2742,7 +2775,7 @@ do
 				if n:find(k, 1, true) then hit = true break end
 			end
 			if hit then
-				c = { name = "Nama " .. (anim.Name or id), hold = (n:find("hold", 1, true) or n:find("lunge", 1, true)) ~= nil }
+				c = { name = "Nama " .. (anim.Name or id), hold = n:find("lunge", 1, true) ~= nil }
 			end
 			nameInfo[id] = c
 		end
