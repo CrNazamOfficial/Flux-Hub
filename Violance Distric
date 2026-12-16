@@ -2387,7 +2387,7 @@ do
 	end)
 end
 
--- 7. AUTO PARRY v5
+-- 7. AUTO PARRY v6
 do
 	local CollectionService = game:GetService("CollectionService")
 	local LP = Players.LocalPlayer
@@ -2395,9 +2395,17 @@ do
 
 	local RANGE = 12
 	local SPECIAL_RANGE = { ["98163597193511"] = 14 }
-	local ID_DELAY = {}
-	local DEBUG = false
+	local HIT_TIME = {}
+	local MAX_FIRES = 2
+	local REFIRE = 0.12
+	local FIRE_WINDOW = 0.45
+	local LUNGE_TIME = 0.6
+	local LOS = true
+	local PING_COMP = true
 	local AUTO_EQUIP = true
+	local USE_OLD_IDS = true
+	local DEBUG = false
+	local KILLER_MARKER = "Lookscriptkiller"
 
 	local KNOWN = {
 		{ "129626174716003", "Lungehold Jason" },
@@ -2429,20 +2437,42 @@ do
 		{ "83333467665074", "Attack Butcher" },
 	}
 
+	local OLD = {
+		{ "139369275981139", "Jason Basic" },
+		{ "110355011987939", "Jason lunge" },
+		{ "132817836308238", "Jeff Basic" },
+		{ "129784271201071", "Jeff lunge" },
+		{ "78432063483146", "Abyssal Basic" },
+		{ "118907603246885", "Abyssal lunge" },
+		{ "80411309607666", "Abyssal S1" },
+		{ "122812055447896", "Veil lunge" },
+		{ "78935059863801", "Lama 78935" },
+		{ "109402730355822", "Lama 10940" },
+	}
+
 	local known = {}
-	for _, v in ipairs(KNOWN) do
-		known[v[1]] = { name = v[2], hold = v[2]:lower():find("hold", 1, true) ~= nil }
+	local function addIds(list)
+		for _, v in ipairs(list) do
+			if not known[v[1]] then
+				local n = v[2]:lower()
+				known[v[1]] = { name = v[2], hold = (n:find("hold", 1, true) or n:find("lunge", 1, true)) ~= nil }
+			end
+		end
 	end
+	addIds(KNOWN)
+	if USE_OLD_IDS then addIds(OLD) end
 
 	local env = getgenv and getgenv() or _G
 	if env.SpyRangeStop then pcall(env.SpyRangeStop) end
 
 	local alive, enabled = true, false
 	local conns = {}
-	local seen = setmetatable({}, { __mode = "k" })
 	local hooked = setmetatable({}, { __mode = "k" })
 	local animOf = {}
-	local readyAt, lockUntil = 0, 0
+	local recs = {}
+	local fireLog = {}
+	local lungeUntil = {}
+	local readyAt, lockUntil, ping = 0, 0, 0
 	local dimAt, dimV = 0, nil
 	local brightSince, sawDim = nil, false
 
@@ -2540,10 +2570,16 @@ do
 		local b = ctl and ctl:FindFirstChild("Gui-mob")
 		local n = 0
 		if b and getconnections then
-			for _, c in ipairs(getconnections(b.MouseButton1Down)) do
-				local f = c.Function
-				if f then n = n + 1; task.spawn(f) end
+			local ok, list = pcall(getconnections, b.MouseButton1Down)
+			if ok and list then
+				for _, c in ipairs(list) do
+					local f = c.Function
+					if f then n = n + 1; task.spawn(f) end
+				end
 			end
+		end
+		if n == 0 and b and firesignal then
+			if pcall(firesignal, b.MouseButton1Down) then n = 1 end
 		end
 		if n > 0 then return end
 		local char = LP.Character
@@ -2587,46 +2623,180 @@ do
 		return char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
 	end
 
-	local function watch(tr, plr, id, info)
-		seen[tr] = true
-		local maxT = info.hold and 3 or 1
-		local delay = ID_DELAY[id] or 0
+	local function isKiller(p)
+		local ch = p.Character
+		return ch ~= nil and ch:FindFirstChild(KILLER_MARKER, true) ~= nil
+	end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.RespectCanCollide = true
+
+	local function blocked(rec, kr, mr, now)
+		if not LOS then return false end
+		if now - rec.losT < 0.04 then return rec.losB end
+		rec.losT = now
+		local ex = {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p.Character then ex[#ex + 1] = p.Character end
+		end
+		if workspace.CurrentCamera then ex[#ex + 1] = workspace.CurrentCamera end
+		rayParams.FilterDescendantsInstances = ex
+		local ok, res = pcall(workspace.Raycast, workspace, kr.Position, mr.Position - kr.Position, rayParams)
+		rec.losB = ok and res ~= nil
+		return rec.losB
+	end
+
+	local function press()
+		local mch = LP.Character
+		if not mch then return false end
+		if not hasDagger(mch) then
+			if not (AUTO_EQUIP and equipDagger()) then return false end
+			local w = os.clock()
+			while not hasDagger(mch) and os.clock() - w < 0.25 do RunService.Heartbeat:Wait() end
+			if not hasDagger(mch) then return false end
+		end
+		fire()
+		return true
+	end
+
+	local function tryPress(rec, kr, mr, now, dist)
+		if rec.fires >= MAX_FIRES or now - rec.lastTry < REFIRE then return end
+		local lg = fireLog[rec.plr]
+		if not lg or now - lg.t > FIRE_WINDOW then
+			lg = { t = now, n = 0 }
+			fireLog[rec.plr] = lg
+		end
+		if lg.n >= MAX_FIRES then return end
+		if blocked(rec, kr, mr, now) then return end
+		if not canParry() then return end
+		rec.lastTry = now
+		rec.fires = rec.fires + 1
+		lg.n = lg.n + 1
+		lockUntil = now + REFIRE
 		task.spawn(function()
-			local t0 = os.clock()
-			while alive and enabled and not ROLE_KILLER and tr.IsPlaying and os.clock() - t0 < maxT do
-				local kr = rootOf(plr.Character)
-				local mch = LP.Character
-				local mr = rootOf(mch)
-				if not kr or not mr then break end
-				local dist = (kr.Position - mr.Position).Magnitude
-				if dist <= (SPECIAL_RANGE[id] or RANGE) and canParry() then
-					if not hasDagger(mch) then
-						if AUTO_EQUIP and equipDagger() then
-							local w = os.clock()
-							while not hasDagger(mch) and os.clock() - w < 0.25 do RunService.Heartbeat:Wait() end
-						end
-						if not hasDagger(mch) then break end
-					end
-					lockUntil = os.clock() + 0.3
-					if delay > 0 then task.wait(delay) end
-					fire()
-					if DEBUG then print(string.format("[AutoParry] %s | dist %.1f", info.name, dist)) end
-					break
-				end
-				RunService.Heartbeat:Wait()
+			if not press() then
+				rec.fires = rec.fires - 1
+				lg.n = lg.n - 1
+				lockUntil = 0
+				return
 			end
+			if DEBUG then print(string.format("[AutoParry] %s | dist %.1f | ping %d ms", rec.name, dist, ping * 1000)) end
 		end)
 	end
 
-	local function consider(tr, plr)
-		if seen[tr] or not tr.IsPlaying then return end
+	local function process(rec, now, fresh)
+		local plr = rec.plr
+		if rec.isLunge then
+			if now > (lungeUntil[plr] or 0) then
+				if recs[plr] == rec then recs[plr] = nil end
+				return false
+			end
+		else
+			local tr = rec.tr
+			if (not fresh and not tr.IsPlaying and now - rec.start > 0.1) or now - rec.start > 4 then
+				if recs[tr] == rec then recs[tr] = nil end
+				return false
+			end
+		end
+		local mr = rootOf(LP.Character)
+		local kr = rootOf(plr.Character)
+		if not mr or not kr then return false end
+		local kp = kr.Position
+		local delta = mr.Position - kp
+		local dist = delta.Magnitude
+		local eff = dist
+		if PING_COMP and ping > 0 and dist > 0.001 then
+			local dir = delta.Unit
+			if rec.pp and now > rec.pt then
+				local v = (kp - rec.pp) / (now - rec.pt)
+				local c = v:Dot(dir) - mr.AssemblyLinearVelocity:Dot(dir)
+				rec.cl = (rec.cl or 0) * 0.5 + c * 0.5
+			end
+			rec.pp, rec.pt = kp, now
+			if (rec.cl or 0) > 0 then eff = dist - rec.cl * ping end
+		end
+		local range = SPECIAL_RANGE[rec.id] or RANGE
+		local inRange = dist <= range
+		if rec.armed == nil then rec.armed = eff <= range end
+		if not rec.armed then
+			if (lungeUntil[plr] or 0) > now then rec.armed = true else return inRange end
+		end
+		if not enabled or ROLE_KILLER then return inRange end
+		if eff <= range then
+			local hit = HIT_TIME[rec.id]
+			if hit and now - rec.start < hit - ping then return inRange end
+			tryPress(rec, kr, mr, now, dist)
+		end
+		return inRange
+	end
+
+	local function onAnim(plr, tr, isEvent)
 		local anim = tr.Animation
 		local id = anim and tostring(anim.AnimationId):match("%d+")
 		local info = id and known[id]
 		if not info then return end
-		if not info.hold and tr.TimePosition > 0.6 then return end
-		watch(tr, plr, id, info)
+		local rec = recs[tr]
+		if not isEvent then
+			if rec or not tr.IsPlaying then return end
+			if not info.hold and tr.TimePosition > 0.6 then return end
+		end
+		local now = os.clock()
+		if rec then
+			rec.start, rec.fires, rec.lastTry, rec.armed, rec.losT, rec.pp, rec.cl = now, 0, -math.huge, nil, -math.huge, nil, 0
+		else
+			rec = { plr = plr, tr = tr, id = id, name = info.name, start = now, fires = 0, lastTry = -math.huge, armed = nil, losT = -math.huge, losB = false }
+			recs[tr] = rec
+			local c
+			c = tr.Stopped:Connect(function()
+				if recs[tr] == rec then recs[tr] = nil end
+				if c then c:Disconnect() end
+			end)
+		end
+		process(rec, now, true)
 	end
+
+	local function onLunge(...)
+		if not alive or not enabled or ROLE_KILLER then return end
+		local now = os.clock()
+		local list = {}
+		for i = 1, select("#", ...) do
+			local a = select(i, ...)
+			if typeof(a) == "Instance" then
+				local p = a:IsA("Player") and a
+				if not p then
+					local m = a:IsA("Model") and a or a:FindFirstAncestorOfClass("Model")
+					p = m and Players:GetPlayerFromCharacter(m)
+				end
+				if p and p ~= LP then list[#list + 1] = p end
+			end
+		end
+		if #list == 0 then
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= LP and isKiller(p) then list[#list + 1] = p end
+			end
+		end
+		for _, p in ipairs(list) do
+			lungeUntil[p] = now + LUNGE_TIME
+			local rec = recs[p]
+			if rec then
+				rec.start, rec.fires, rec.lastTry, rec.armed, rec.pp, rec.cl = now, 0, -math.huge, true, nil, 0
+			else
+				rec = { plr = p, isLunge = true, id = "lunge", name = "Lunge", start = now, fires = 0, lastTry = -math.huge, armed = true, losT = -math.huge, losB = false }
+				recs[p] = rec
+			end
+			process(rec, now, true)
+		end
+	end
+
+	task.spawn(function()
+		local remotes = ReplicatedStorage:WaitForChild("Remotes", 30)
+		local att = remotes and remotes:WaitForChild("Attacks", 30)
+		local lunge = att and att:WaitForChild("Lunge", 30)
+		if lunge and alive and (lunge:IsA("RemoteEvent") or lunge:IsA("UnreliableRemoteEvent")) then
+			conns[#conns + 1] = lunge.OnClientEvent:Connect(onLunge)
+		end
+	end)
 
 	local function hookAnimator(an, plr)
 		if hooked[an] then return end
@@ -2634,7 +2804,7 @@ do
 		animOf[plr] = animOf[plr] or setmetatable({}, { __mode = "k" })
 		animOf[plr][an] = true
 		conns[#conns + 1] = an.AnimationPlayed:Connect(function(tr)
-			if alive and enabled and not ROLE_KILLER then consider(tr, plr) end
+			if alive and enabled and not ROLE_KILLER then onAnim(plr, tr, true) end
 		end)
 	end
 	local function hookChar(plr, char)
@@ -2651,14 +2821,11 @@ do
 	end
 	for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
 	conns[#conns + 1] = Players.PlayerAdded:Connect(hookPlayer)
-	conns[#conns + 1] = Players.PlayerRemoving:Connect(function(p) animOf[p] = nil end)
+	conns[#conns + 1] = Players.PlayerRemoving:Connect(function(p)
+		animOf[p], fireLog[p], lungeUntil[p], recs[p] = nil, nil, nil, nil
+	end)
 
-	local scanAcc = 0
-	conns[#conns + 1] = RunService.Heartbeat:Connect(function(dt)
-		if not alive or not enabled or ROLE_KILLER then return end
-		scanAcc = scanAcc + dt
-		if scanAcc < 0.1 then return end
-		scanAcc = 0
+	local function scan()
 		local mr = rootOf(LP.Character)
 		if not mr then return end
 		for p, set in pairs(animOf) do
@@ -2666,11 +2833,27 @@ do
 			if kr and (kr.Position - mr.Position).Magnitude <= 45 then
 				for an in pairs(set) do
 					if an.Parent then
-						for _, t in ipairs(an:GetPlayingAnimationTracks()) do consider(t, p) end
+						for _, t in ipairs(an:GetPlayingAnimationTracks()) do onAnim(p, t, false) end
 					end
 				end
 			end
 		end
+	end
+
+	local pAcc, sAcc = 0.5, 0
+	conns[#conns + 1] = RunService.Heartbeat:Connect(function(dt)
+		if not alive or not enabled then return end
+		pAcc = pAcc + dt
+		if pAcc >= 0.5 then
+			pAcc = 0
+			local ok, v = pcall(LP.GetNetworkPing, LP)
+			if ok and type(v) == "number" then ping = math.clamp(v, 0, 0.4) end
+		end
+		if ROLE_KILLER then return end
+		sAcc = sAcc + dt
+		if sAcc >= 0.05 then sAcc = 0; scan() end
+		local now = os.clock()
+		for _, rec in pairs(recs) do process(rec, now, false) end
 	end)
 
 	local Ring = { Circle = true, Color = Color3.fromRGB(255, 255, 255), Folder = nil, Parts = nil, RayParams = nil, RayChar = nil }
@@ -2761,7 +2944,10 @@ do
 	local NP_Row = Add("Auto Parry")
 	NP_Row:Toggle(false, function(state)
 		enabled = state
-		if not state then AP_DestroyRing() end
+		if not state then
+			for k in pairs(recs) do recs[k] = nil end
+			AP_DestroyRing()
+		end
 	end)
 	NP_Row:Stepper({ Min = 5, Max = 12, Step = 1, Default = 12 }, function(v) RANGE = v end)
 	NP_Row:Check("Range Parry", true, function(v)
@@ -2775,6 +2961,7 @@ do
 		end
 	end)
 end
+
 	-- ============================================================
 	-- 8. AUTO GENERATOR (logic asli + fix check normal/instant)
 	-- ============================================================
