@@ -2387,7 +2387,7 @@ do
 	end)
 end
 
--- 7. AUTO PARRY v6
+-- 7. AUTO PARRY v8
 do
 	local CollectionService = game:GetService("CollectionService")
 	local LP = Players.LocalPlayer
@@ -2400,12 +2400,15 @@ do
 	local REFIRE = 0.12
 	local FIRE_WINDOW = 0.45
 	local LUNGE_TIME = 0.6
-	local LOS = true
 	local PING_COMP = true
 	local AUTO_EQUIP = true
 	local USE_OLD_IDS = true
 	local DEBUG = false
 	local KILLER_MARKER = "Lookscriptkiller"
+	local NAME_DETECT = true
+	local NAME_KEYS = { "lunge", "hold", "attack", "swing" }
+	local ARM_MARGIN = 4
+	local STUCK_TIME = 6
 
 	local KNOWN = {
 		{ "129626174716003", "Lungehold Jason" },
@@ -2451,6 +2454,7 @@ do
 	}
 
 	local known = {}
+	local blockedIds = {}
 	local function addIds(list)
 		for _, v in ipairs(list) do
 			if not known[v[1]] then
@@ -2474,7 +2478,8 @@ do
 	local lungeUntil = {}
 	local readyAt, lockUntil, ping = 0, 0, 0
 	local dimAt, dimV = 0, nil
-	local brightSince, sawDim = nil, false
+	local brightSince, sawDim, stuckSince = nil, false, nil
+	local pressAt, resultAt = 0, 0
 
 	task.spawn(function()
 		local ok, remote = pcall(function()
@@ -2484,7 +2489,8 @@ do
 		if not ok or not remote then return end
 		remote.OnClientEvent:Connect(function(_, cooldown, permanent, reset, char)
 			if char ~= nil and char ~= LP.Character then return end
-			sawDim = false
+			sawDim, brightSince, stuckSince = false, nil, nil
+			resultAt = os.clock()
 			if reset == true then
 				readyAt = 0
 			elseif permanent == true then
@@ -2501,7 +2507,7 @@ do
 
 	local function dimNow()
 		local now = os.clock()
-		if now - dimAt < 0.05 then return dimV end
+		if now - dimAt < 0.03 then return dimV end
 		dimAt = now
 		local pc = playerGui:FindFirstChild("Survivor") or playerGui:FindFirstChild("Survivor-con")
 		local gen = pc and pc:FindFirstChild("Gen", true)
@@ -2521,25 +2527,35 @@ do
 		return dimV
 	end
 
+	local function clearReady()
+		readyAt, lockUntil, sawDim, brightSince, stuckSince = 0, 0, false, nil, nil
+	end
+
 	local function onCooldown()
 		local now = os.clock()
 		local d = dimNow()
 		if d == true then
 			sawDim = true
-			brightSince = nil
+			brightSince, stuckSince = nil, nil
 			return true
 		end
 		if now < readyAt then
-			if d == false and sawDim then
+			if d == false then
 				brightSince = brightSince or now
-				if now - brightSince > 0.35 then
-					readyAt, sawDim, brightSince = 0, false, nil
+				if now - brightSince > (sawDim and 0.35 or 1) then
+					clearReady()
+					return false
+				end
+			else
+				stuckSince = stuckSince or now
+				if now - stuckSince > STUCK_TIME then
+					clearReady()
 					return false
 				end
 			end
 			return true
 		end
-		sawDim, brightSince = false, nil
+		sawDim, brightSince, stuckSince = false, nil, nil
 		return false
 	end
 
@@ -2628,25 +2644,6 @@ do
 		return ch ~= nil and ch:FindFirstChild(KILLER_MARKER, true) ~= nil
 	end
 
-	local rayParams = RaycastParams.new()
-	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	rayParams.RespectCanCollide = true
-
-	local function blocked(rec, kr, mr, now)
-		if not LOS then return false end
-		if now - rec.losT < 0.04 then return rec.losB end
-		rec.losT = now
-		local ex = {}
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p.Character then ex[#ex + 1] = p.Character end
-		end
-		if workspace.CurrentCamera then ex[#ex + 1] = workspace.CurrentCamera end
-		rayParams.FilterDescendantsInstances = ex
-		local ok, res = pcall(workspace.Raycast, workspace, kr.Position, mr.Position - kr.Position, rayParams)
-		rec.losB = ok and res ~= nil
-		return rec.losB
-	end
-
 	local function press()
 		local mch = LP.Character
 		if not mch then return false end
@@ -2668,7 +2665,6 @@ do
 			fireLog[rec.plr] = lg
 		end
 		if lg.n >= MAX_FIRES then return end
-		if blocked(rec, kr, mr, now) then return end
 		if not canParry() then return end
 		rec.lastTry = now
 		rec.fires = rec.fires + 1
@@ -2681,7 +2677,11 @@ do
 				lockUntil = 0
 				return
 			end
+			pressAt = os.clock()
 			if DEBUG then print(string.format("[AutoParry] %s | dist %.1f | ping %d ms", rec.name, dist, ping * 1000)) end
+			task.delay(0.7, function()
+				if alive and resultAt < pressAt and dimNow() ~= true then clearReady() end
+			end)
 		end)
 	end
 
@@ -2718,9 +2718,9 @@ do
 		end
 		local range = SPECIAL_RANGE[rec.id] or RANGE
 		local inRange = dist <= range
-		if rec.armed == nil then rec.armed = eff <= range end
+		if rec.armed == nil then rec.armed = eff <= range + ARM_MARGIN end
 		if not rec.armed then
-			if (lungeUntil[plr] or 0) > now then rec.armed = true else return inRange end
+			if (lungeUntil[plr] or 0) > now or (rec.cl or 0) > 8 then rec.armed = true else return inRange end
 		end
 		if not enabled or ROLE_KILLER then return inRange end
 		if eff <= range then
@@ -2731,10 +2731,30 @@ do
 		return inRange
 	end
 
+	local nameInfo = {}
+	local function byName(plr, tr, anim, id)
+		local c = nameInfo[id]
+		if c == nil then
+			c = false
+			local n = ((anim.Name or "") .. " " .. (tr.Name or "")):lower()
+			local hit = false
+			for _, k in ipairs(NAME_KEYS) do
+				if n:find(k, 1, true) then hit = true break end
+			end
+			if hit then
+				c = { name = "Nama " .. (anim.Name or id), hold = (n:find("hold", 1, true) or n:find("lunge", 1, true)) ~= nil }
+			end
+			nameInfo[id] = c
+		end
+		if c and isKiller(plr) then return c end
+		return nil
+	end
+
 	local function onAnim(plr, tr, isEvent)
 		local anim = tr.Animation
 		local id = anim and tostring(anim.AnimationId):match("%d+")
 		local info = id and known[id]
+		if not info and NAME_DETECT and id and not blockedIds[id] then info = byName(plr, tr, anim, id) end
 		if not info then return end
 		local rec = recs[tr]
 		if not isEvent then
@@ -2825,6 +2845,18 @@ do
 		animOf[p], fireLog[p], lungeUntil[p], recs[p] = nil, nil, nil, nil
 	end)
 
+	local function hookSelf(char)
+		local hum = char:WaitForChild("Humanoid", 8)
+		if not hum then return end
+		local last = hum.Health
+		conns[#conns + 1] = hum.HealthChanged:Connect(function(h)
+			if h < last and os.clock() - pressAt < 1.2 and dimNow() ~= true then clearReady() end
+			last = h
+		end)
+	end
+	if LP.Character then task.spawn(hookSelf, LP.Character) end
+	conns[#conns + 1] = LP.CharacterAdded:Connect(hookSelf)
+
 	local function scan()
 		local mr = rootOf(LP.Character)
 		if not mr then return end
@@ -2851,7 +2883,7 @@ do
 		end
 		if ROLE_KILLER then return end
 		sAcc = sAcc + dt
-		if sAcc >= 0.05 then sAcc = 0; scan() end
+		scan()
 		local now = os.clock()
 		for _, rec in pairs(recs) do process(rec, now, false) end
 	end)
