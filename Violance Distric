@@ -3715,6 +3715,25 @@ do
 	end
 	local clearHeld
 
+	local CS = game:GetService("CollectionService")
+	local BLOCK_CI = { "isVaulting", "isSliding", "isDroppingPallet", "isRepairing", "isHealing", "isUnhooking", "isExiting" }
+	local BLOCK_CHAR = { "IsCarried", "IsHooked", "Trapped", "Knocked" }
+
+	local function blockedState(char, hrp)
+		if LP:GetAttribute("IsDead") then return true end
+		for _, a in ipairs(BLOCK_CHAR) do
+			if char:GetAttribute(a) == true then return true end
+		end
+		local ci = char:FindFirstChild("CheckInterractable")
+		if ci then
+			for _, a in ipairs(BLOCK_CI) do
+				if ci:GetAttribute(a) == true then return true end
+			end
+		end
+		if hrp and CS:HasTag(hrp, "doing action") then return true end
+		return false
+	end
+
 	local function step(dt)
 		dt = math.min(dt, 0.05)
 		if MW.LastKiller ~= ROLE_KILLER then
@@ -3722,10 +3741,11 @@ do
 			if ROLE_KILLER then clearHeld() end
 			if MW.Container then MW.Container.Visible = (MW.Enabled and not ROLE_KILLER) or MW.Open end
 		end
-		local mode = (not ROLE_KILLER) and MW.Stack[#MW.Stack] or nil
 		local char = LP.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local mode = (not ROLE_KILLER) and MW.Stack[#MW.Stack] or nil
+		if mode and char and blockedState(char, hrp) then mode = nil end
 		if not (mode and hum and hrp and hum.Health > 0) then
 			if MW.Saved then restore() end
 			return
@@ -3980,6 +4000,149 @@ do
 	MW_Row:Toggle(false, setEnabled)
 	MW_Row:Button({ "Settings" }, function() setOpen(not MW.Open) end)
 end
+
+-- FAST SLIDE
+do
+	local LP = Players.LocalPlayer
+	local CollectionService = game:GetService("CollectionService")
+	local RADIUS = 9
+	local FAST_CONST = 5
+	local USE_SPRINT_FLAG = true
+
+	local FS = { Enabled = false, Near = false, Forced = false, Orig = nil, Conn = nil, Acc = 0, Pts = {}, ScanAt = 0, HookAt = 0, Hooked = {} }
+
+	local function wrap(tbl, key)
+		if type(tbl) ~= "table" or type(tbl[key]) ~= "function" then return end
+		local h = FS.Hooked[tbl]
+		if h and h[key] then return end
+		local prev = tbl[key]
+		tbl[key] = function(...)
+			if FS.Near then return true, "ready", FAST_CONST end
+			return prev(...)
+		end
+		FS.Hooked[tbl] = h or {}
+		FS.Hooked[tbl][key] = true
+	end
+
+	local function hookAll()
+		pcall(function() wrap(require(ReplicatedStorage.Modules.Survivors.SurvivorVault), "evaluate") end)
+		pcall(function() wrap(require(ReplicatedStorage.Modules.Survivors.SurvivorAnimationsController), "_validateFastVault") end)
+		pcall(function()
+			if type(FV) == "table" and FV.StateObject then wrap(FV.StateObject, "_validateFastVault") end
+		end)
+	end
+
+	local function restore(char)
+		if not FS.Forced then return end
+		FS.Forced = false
+		local orig = FS.Orig
+		FS.Orig = nil
+		char = char or LP.Character
+		if char then pcall(function() char:SetAttribute("Sprinting", orig) end) end
+	end
+
+	local function rescan()
+		local list = {}
+		local map = workspace:FindFirstChild("Map")
+		local folder = map and map:FindFirstChild("pallets")
+		if folder then
+			for _, m in ipairs(folder:GetChildren()) do
+				local intact = m:FindFirstChild("Intact")
+				if intact then
+					for _, p in ipairs(intact:GetChildren()) do
+						if p.Name == "PalletPointSlide" and p:IsA("BasePart") then list[#list + 1] = p end
+					end
+				end
+			end
+		end
+		for _, p in ipairs(CollectionService:GetTagged("PalletPointSlide")) do
+			if p:IsA("BasePart") and p:IsDescendantOf(workspace) then list[#list + 1] = p end
+		end
+		FS.Pts = list
+	end
+
+	local function isDropped(p)
+		local m = p.Parent
+		while m and m ~= workspace do
+			local s = m:GetAttribute("PalletState")
+			if s ~= nil then return s == "Dropped" end
+			m = m.Parent
+		end
+		return true
+	end
+
+	local function nearPoint(hrp)
+		local now = os.clock()
+		if now >= FS.ScanAt then
+			FS.ScanAt = now + 2
+			rescan()
+		end
+		local pos = hrp.Position
+		for _, p in ipairs(FS.Pts) do
+			if p.Parent and (p.Position - pos).Magnitude <= RADIUS and isDropped(p) then return true end
+		end
+		return false
+	end
+
+	local function tick()
+		local now = os.clock()
+		if now >= FS.HookAt then
+			FS.HookAt = now + 3
+			hookAll()
+		end
+		local char = LP.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not FS.Enabled or ROLE_KILLER or not hrp then
+			FS.Near = false
+			restore(char)
+			return
+		end
+		FS.Near = nearPoint(hrp)
+		if not USE_SPRINT_FLAG then return end
+		if char:GetAttribute("Crouching") then
+			restore(char)
+			return
+		end
+		local ci = char:FindFirstChild("CheckInterractable")
+		if ci and ci:GetAttribute("isSliding") == true then return end
+		if FS.Near then
+			if not FS.Forced and char:GetAttribute("Sprinting") ~= true then
+				FS.Forced = true
+				FS.Orig = char:GetAttribute("Sprinting")
+				char:SetAttribute("Sprinting", true)
+			end
+		else
+			restore(char)
+		end
+	end
+
+	local FS_Row = Add("Fast Slide")
+	FS_Row:Toggle(false, function(state)
+		FS.Enabled = state
+		if state then
+			FS.ScanAt, FS.HookAt = 0, 0
+			pcall(hookAll)
+			if not FS.Conn then
+				FS.Conn = RunService.Heartbeat:Connect(function(dt)
+					FS.Acc = FS.Acc + dt
+					if FS.Acc < 0.05 then return end
+					FS.Acc = 0
+					pcall(tick)
+				end)
+			end
+		else
+			FS.Near = false
+			restore()
+			if FS.Conn then FS.Conn:Disconnect(); FS.Conn = nil end
+		end
+	end)
+
+	LP.CharacterAdded:Connect(function()
+		FS.Forced, FS.Orig, FS.Near = false, nil, false
+		FS.ScanAt, FS.HookAt = 0, 0
+	end)
+end
+
 -- ============================================================
 -- FAST VAULT (integrasi Flux Hub + Panel)
 -- ============================================================
