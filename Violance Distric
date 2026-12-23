@@ -3603,20 +3603,22 @@ do
 	local ICON_MAJU = "rbxassetid://112793514493972"
 	local ICON_MUNDUR = "rbxassetid://119778426923673"
 	local SPEED = 16
-	local AMP = math.rad(25)
-	local LEG = math.rad(35)
-	local FREQ = 6
+	local AMP = math.rad(9)
+	local LEG = math.rad(26)
+	local FREQ = 2.2
 	local FACE_CAMERA_MAJU = true
-	local TURN = 1
-	local LEAN = math.rad(8)
-	local ROLL = math.rad(5)
-	local ARM = math.rad(30)
-	local TWIST = math.rad(12)
+	local TURN = 0.85
+	local TURN_RATE = math.rad(300)
+	local DIR_SMOOTH = 10
+	local LEAN = math.rad(6)
+	local ROLL = math.rad(3)
+	local ARM = math.rad(20)
+	local TWIST = math.rad(8)
 	local HEAD = 0.6
 	local SAVE_FILE = "FluxHub_Moonwalk.json"
 	local WIN_W, WIN_H = 240, 204
 
-	local MW = { Enabled = false, Open = false, Stack = {}, Held = {}, Btns = {}, Conn = nil, Saved = nil, Joints = nil, Steer = 0, SteerV = 0, Lean = 0, LeanV = 0, Pos = nil, LastKiller = false, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Phase = 0, Ramp = 0, Seed = 0 }
+	local MW = { Enabled = false, Open = false, Stack = {}, Held = {}, Btns = {}, Conn = nil, Saved = nil, Joints = nil, Steer = 0, SteerV = 0, Lean = 0, LeanV = 0, Pos = nil, LastKiller = false, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Phase = 0, Ramp = 0, Seed = 0, Dir = Vector3.zero, SpeedF = 0 }
 
 	local function saveCfg()
 		if type(writefile) ~= "function" then return false end
@@ -3763,6 +3765,8 @@ do
 			MW.Phase = math.random() * math.pi * 2
 			MW.Ramp = 0
 			MW.Seed = math.random() * 100
+			MW.Dir = Vector3.zero
+			MW.SpeedF = 0
 		end
 		hum.AutoRotate = false
 		if hum.WalkSpeed ~= SPEED then hum.WalkSpeed = SPEED end
@@ -3775,29 +3779,34 @@ do
 			if v.Magnitude > 0.01 then rf = v.Unit end
 		end
 		local mv = hum.MoveDirection
-		local fm = Vector3.new(mv.X, 0, mv.Z)
+		MW.Dir = MW.Dir:Lerp(Vector3.new(mv.X, 0, mv.Z), 1 - math.exp(-DIR_SMOOTH * dt))
 		local side = 0
-		if rf and fm.Magnitude > 0.1 then side = math.clamp(fm.Unit:Dot(rf), -1, 1) end
-		MW.Steer, MW.SteerV = spring(MW.Steer, MW.SteerV, -math.asin(side), 14, dt)
+		if rf then side = math.clamp(MW.Dir:Dot(rf), -1, 1) end
+		local vel = hrp.AssemblyLinearVelocity
+		local sp = math.clamp(Vector3.new(vel.X, 0, vel.Z).Magnitude / SPEED, 0, 1)
+		MW.SpeedF = MW.SpeedF + (sp - MW.SpeedF) * (1 - math.exp(-8 * dt))
+		MW.Steer, MW.SteerV = spring(MW.Steer, MW.SteerV, -math.asin(side), 9, dt)
 
 		local f = camFlat()
 		if f then
 			local faceCam = (mode == "maju") == FACE_CAMERA_MAJU
-			local target = yawOf(faceCam and -f or f) + (faceCam and 1 or -1) * MW.Steer * TURN
-			local d = wrap(MW.Yaw - target)
-			local nd, nv = spring(d, MW.YawV, 0, 22, dt)
-			MW.Yaw = target + nd
+			local tgt = yawOf(faceCam and -f or f) + (faceCam and 1 or -1) * MW.Steer * TURN
+			local d = wrap(MW.Yaw - tgt)
+			local nd, nv = spring(d, MW.YawV, 0, 12, dt)
+			local delta = wrap(tgt + nd - MW.Yaw)
+			local maxStep = TURN_RATE * dt
+			MW.Yaw = MW.Yaw + math.clamp(delta, -maxStep, maxStep)
 			MW.YawV = nv
 		end
 
 		local t = os.clock()
-		local freq = FREQ * (1 + 0.28 * math.noise(MW.Seed, t * 0.7, 0))
-		MW.Phase = MW.Phase + math.pi * 2 * freq * dt
-		local amp = AMP * (1 + 0.4 * math.noise(MW.Seed + 11, t * 0.9, 0))
-		MW.Ramp = math.min(1, MW.Ramp + dt * 7)
-		local want = math.clamp(math.sin(MW.Phase) * 1.35, -1, 1) * amp * MW.Ramp
-		MW.Off, MW.OffV = spring(MW.Off, MW.OffV, want, 38, dt)
-		MW.Lean, MW.LeanV = spring(MW.Lean, MW.LeanV, side * LEAN * MW.Ramp, 16, dt)
+		local freq = FREQ * (0.55 + 0.45 * MW.SpeedF) * (1 + 0.12 * math.noise(MW.Seed, t * 0.5, 0))
+		if MW.SpeedF > 0.05 then MW.Phase = MW.Phase + math.pi * 2 * freq * dt end
+		local amp = AMP * MW.SpeedF * (1 + 0.15 * math.noise(MW.Seed + 11, t * 0.6, 0))
+		MW.Ramp = math.min(1, MW.Ramp + dt * 4)
+		local want = math.sin(MW.Phase) * amp * MW.Ramp
+		MW.Off, MW.OffV = spring(MW.Off, MW.OffV, want, 18, dt)
+		MW.Lean, MW.LeanV = spring(MW.Lean, MW.LeanV, side * LEAN * MW.SpeedF, 14, dt)
 
 		local n = math.clamp(MW.Off / AMP, -1.25, 1.25)
 		local tilt = CFrame.identity
@@ -4003,145 +4012,44 @@ end
 
 -- FAST SLIDE
 do
-	local LP = Players.LocalPlayer
-	local CollectionService = game:GetService("CollectionService")
-	local RADIUS = 9
-	local FAST_CONST = 5
-	local USE_SPRINT_FLAG = true
+	local DEBUG = true
+	local FS = { Enabled = false, Hooked = false }
 
-	local FS = { Enabled = false, Near = false, Forced = false, Orig = nil, Conn = nil, Acc = 0, Pts = {}, ScanAt = 0, HookAt = 0, Hooked = {} }
-
-	local function wrap(tbl, key)
-		if type(tbl) ~= "table" or type(tbl[key]) ~= "function" then return end
-		local h = FS.Hooked[tbl]
-		if h and h[key] then return end
-		local prev = tbl[key]
-		tbl[key] = function(...)
-			if FS.Near then return true, "ready", FAST_CONST end
-			return prev(...)
-		end
-		FS.Hooked[tbl] = h or {}
-		FS.Hooked[tbl][key] = true
-	end
-
-	local function hookAll()
-		pcall(function() wrap(require(ReplicatedStorage.Modules.Survivors.SurvivorVault), "evaluate") end)
-		pcall(function() wrap(require(ReplicatedStorage.Modules.Survivors.SurvivorAnimationsController), "_validateFastVault") end)
-		pcall(function()
-			if type(FV) == "table" and FV.StateObject then wrap(FV.StateObject, "_validateFastVault") end
-		end)
-	end
-
-	local function restore(char)
-		if not FS.Forced then return end
-		FS.Forced = false
-		local orig = FS.Orig
-		FS.Orig = nil
-		char = char or LP.Character
-		if char then pcall(function() char:SetAttribute("Sprinting", orig) end) end
-	end
-
-	local function rescan()
-		local list = {}
-		local map = workspace:FindFirstChild("Map")
-		local folder = map and map:FindFirstChild("pallets")
-		if folder then
-			for _, m in ipairs(folder:GetChildren()) do
-				local intact = m:FindFirstChild("Intact")
-				if intact then
-					for _, p in ipairs(intact:GetChildren()) do
-						if p.Name == "PalletPointSlide" and p:IsA("BasePart") then list[#list + 1] = p end
+	local function install()
+		if FS.Hooked then return true end
+		if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
+		local old
+		local function handler(self, ...)
+			if FS.Enabled and not ROLE_KILLER and typeof(self) == "Instance" then
+				local m = getnamecallmethod()
+				if m == "FireServer" or m == "Fire" then
+					local n = self.Name
+					if n == "PalletSlideEvent" or n == "Slidebindable" then
+						local p = table.pack(...)
+						if DEBUG then print("[FastSlide]", n, "fast =", tostring(p[2])) end
+						if typeof(p[1]) == "Instance" and p[2] == false then
+							p[2] = true
+							return old(self, table.unpack(p, 1, p.n))
+						end
 					end
 				end
 			end
+			return old(self, ...)
 		end
-		for _, p in ipairs(CollectionService:GetTagged("PalletPointSlide")) do
-			if p:IsA("BasePart") and p:IsDescendantOf(workspace) then list[#list + 1] = p end
-		end
-		FS.Pts = list
-	end
-
-	local function isDropped(p)
-		local m = p.Parent
-		while m and m ~= workspace do
-			local s = m:GetAttribute("PalletState")
-			if s ~= nil then return s == "Dropped" end
-			m = m.Parent
-		end
+		old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
+		FS.Hooked = true
 		return true
-	end
-
-	local function nearPoint(hrp)
-		local now = os.clock()
-		if now >= FS.ScanAt then
-			FS.ScanAt = now + 2
-			rescan()
-		end
-		local pos = hrp.Position
-		for _, p in ipairs(FS.Pts) do
-			if p.Parent and (p.Position - pos).Magnitude <= RADIUS and isDropped(p) then return true end
-		end
-		return false
-	end
-
-	local function tick()
-		local now = os.clock()
-		if now >= FS.HookAt then
-			FS.HookAt = now + 3
-			hookAll()
-		end
-		local char = LP.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not FS.Enabled or ROLE_KILLER or not hrp then
-			FS.Near = false
-			restore(char)
-			return
-		end
-		FS.Near = nearPoint(hrp)
-		if not USE_SPRINT_FLAG then return end
-		if char:GetAttribute("Crouching") then
-			restore(char)
-			return
-		end
-		local ci = char:FindFirstChild("CheckInterractable")
-		if ci and ci:GetAttribute("isSliding") == true then return end
-		if FS.Near then
-			if not FS.Forced and char:GetAttribute("Sprinting") ~= true then
-				FS.Forced = true
-				FS.Orig = char:GetAttribute("Sprinting")
-				char:SetAttribute("Sprinting", true)
-			end
-		else
-			restore(char)
-		end
 	end
 
 	local FS_Row = Add("Fast Slide")
 	FS_Row:Toggle(false, function(state)
 		FS.Enabled = state
-		if state then
-			FS.ScanAt, FS.HookAt = 0, 0
-			pcall(hookAll)
-			if not FS.Conn then
-				FS.Conn = RunService.Heartbeat:Connect(function(dt)
-					FS.Acc = FS.Acc + dt
-					if FS.Acc < 0.05 then return end
-					FS.Acc = 0
-					pcall(tick)
-				end)
-			end
-		else
-			FS.Near = false
-			restore()
-			if FS.Conn then FS.Conn:Disconnect(); FS.Conn = nil end
+		if state and not install() then
+			warn("[FastSlide] executor tidak support hookmetamethod")
 		end
 	end)
-
-	LP.CharacterAdded:Connect(function()
-		FS.Forced, FS.Orig, FS.Near = false, nil, false
-		FS.ScanAt, FS.HookAt = 0, 0
-	end)
 end
+
 
 -- ============================================================
 -- FAST VAULT (integrasi Flux Hub + Panel)
@@ -5253,6 +5161,107 @@ do
 		end
 	end)
 end
+
+-- FAST BREAK PALLET + GENERATOR (tab Killer)
+do
+	local LP = Players.LocalPlayer
+	local DEBUG = true
+	local MAX_TIME = 6
+
+	local FB = {
+		Gen = { Enabled = false, Speed = 2, Start = "BreakGenEvent", End = "BreakGenCommit", Names = { BreakGenEvent = true, BreakGenMarker = true, BreakGenCommit = true } },
+		Pal = { Enabled = false, Speed = 2, Start = "PalletShake", End = "PalletBreakCommit", Names = { PalletShake = true, PalletBreakMarker = true, PalletBreakCommit = true, ["Destroy-Global"] = true } },
+		Hooked = false, Active = nil, Orig = {},
+	}
+
+	local function isAction(p)
+		return p == Enum.AnimationPriority.Action or p == Enum.AnimationPriority.Action2 or p == Enum.AnimationPriority.Action3 or p == Enum.AnimationPriority.Action4
+	end
+
+	local function finish()
+		FB.Active = nil
+		for tr, orig in pairs(FB.Orig) do
+			pcall(function() if tr.IsPlaying then tr:AdjustSpeed(orig) end end)
+		end
+		FB.Orig = {}
+	end
+
+	local function apply(a)
+		local char = LP.Character
+		local an = char and char:FindFirstChildWhichIsA("Animator", true)
+		if not an then return end
+		for _, tr in ipairs(an:GetPlayingAnimationTracks()) do
+			if FB.Orig[tr] == nil and not tr.Looped and isAction(tr.Priority) and tr.TimePosition < 1.2 then
+				FB.Orig[tr] = tr.Speed
+				tr:AdjustSpeed(tr.Speed * a.speed)
+			end
+		end
+	end
+
+	local function begin(cfg)
+		local cur = FB.Active
+		if cur and cur.cfg == cfg and os.clock() - cur.t0 < MAX_TIME then return end
+		if cur then finish() end
+		local a = { cfg = cfg, speed = cfg.Speed, t0 = os.clock() }
+		FB.Active = a
+		apply(a)
+		task.spawn(function()
+			while FB.Active == a and os.clock() - a.t0 < MAX_TIME and ROLE_KILLER and cfg.Enabled do
+				apply(a)
+				RunService.Heartbeat:Wait()
+			end
+			if FB.Active == a then finish() end
+		end)
+	end
+
+	local function install()
+		if FB.Hooked then return true end
+		if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
+		local old
+		local function handler(self, ...)
+			if ROLE_KILLER and (FB.Gen.Enabled or FB.Pal.Enabled) and typeof(self) == "Instance" then
+				if getnamecallmethod() == "FireServer" then
+					local n = self.Name
+					local cfg = nil
+					if FB.Gen.Enabled and FB.Gen.Names[n] then
+						cfg = FB.Gen
+					elseif FB.Pal.Enabled and FB.Pal.Names[n] then
+						cfg = FB.Pal
+					end
+					if cfg then
+						if DEBUG then print("[FastBreak]", n, "x" .. tostring(cfg.Speed)) end
+						if n == cfg.Start then
+							task.defer(begin, cfg)
+						elseif n == cfg.End and FB.Active and FB.Active.cfg == cfg then
+							task.defer(finish)
+						end
+					end
+				end
+			end
+			return old(self, ...)
+		end
+		old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
+		FB.Hooked = true
+		return true
+	end
+
+	local function setup(cfg, name)
+		local row = Add(name)
+		row:Toggle(false, function(state)
+			cfg.Enabled = state
+			if state then
+				if not install() then warn("[FastBreak] executor tidak support hookmetamethod") end
+			elseif FB.Active and FB.Active.cfg == cfg then
+				finish()
+			end
+		end)
+		row:Stepper({ Min = 1, Max = 5, Step = 0.1, Decimals = 1, Default = 2 }, function(v) cfg.Speed = v end)
+	end
+
+	setup(FB.Pal, "Fast Break Pallet")
+	setup(FB.Gen, "Fast Break Generator")
+end
+
 
 -- ============================================================
 -- AIM BUTCHER (Improved: Smooth Silent Snap on Release)
