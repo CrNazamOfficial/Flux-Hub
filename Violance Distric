@@ -2387,7 +2387,7 @@ do
 	end)
 end
 
--- 7. AUTO PARRY v10
+-- 7. AUTO PARRY v11
 do
 	local CollectionService = game:GetService("CollectionService")
 	local LP = Players.LocalPlayer
@@ -2395,104 +2395,79 @@ do
 
 	local RANGE = 12
 	local SPECIAL_RANGE = { ["98163597193511"] = 14 }
-	local HIT_TIME = {}
+	local DELAYED = { ["98163597193511"] = { from = 0.9, to = 1.3 } }
+	local SWING_WINDOW = 0.45
+	local HOLD_WINDOW = 0.6
+	local HOLD_NEAR = 8
+	local HOLD_CLOSING = 4
+	local FACE_DOT = 0.25
+	local POINT_BLANK = 6
 	local MAX_FIRES = 2
-	local REFIRE = 0.12
-	local FIRE_WINDOW = 0.45
-	local LUNGE_TIME = 0.6
-	local PING_COMP = true
+	local RETRY = 0.22
+	local LOCK = 0.12
 	local AUTO_EQUIP = true
-	local USE_OLD_IDS = true
-	local DEBUG = false
-	local KILLER_MARKER = "Lookscriptkiller"
-	local NAME_DETECT = true
-	local NAME_KEYS = { "lunge", "attack" }
-	local ARM_MARGIN = 6
-	local EARLY = 0.2
 	local BUTTON_TAP = true
 	local STUCK_TIME = 6
 
-	local KNOWN = {
-		{ "129626174716003", "Lungehold Jason" },
-		{ "113691709436161", "Attack Jason" },
-		{ "93902163029544", "Lungehold Jeff" },
-		{ "75618342544502", "Attack Jeff" },
-		{ "104540716539347", "FrenzHold Jeff" },
-		{ "79310600168078", "FrenzyAttack Jeff" },
-		{ "113255068724446", "Lungehold Hidden" },
-		{ "74968262036854", "Attack Hidden" },
-		{ "82666958311998", "Frenzy Hidden" },
-		{ "98163597193511", "Menusuk Hidden" },
-		{ "125430111937587", "Lungehold Abys" },
-		{ "101636125032002", "Attack Abys" },
-		{ "117042998468241", "Lungehold Myers" },
-		{ "133963973694098", "Attack Myers" },
-		{ "84926129581106", "Lungehold Veil" },
-		{ "81963230963908", "Attack Veil" },
-		{ "105374834496520", "Lungehold Masked" },
-		{ "111920872708571", "Attack Masked" },
-		{ "117070354890871", "Lungehold Gergaji Masked" },
-		{ "106871536134254", "Attack Gergajj Masked" },
-		{ "138720291317243", "Attack Harimau Masked" },
-		{ "115244153053858", "Lungehold Ular Masked" },
-		{ "130593238885843", "Attack Ular Masked" },
-		{ "135002183282873", "Lungehold Cure" },
-		{ "121216847022485", "Attack Cure" },
-		{ "127417297154354", "Lungehold Butcher" },
-		{ "83333467665074", "Attack Butcher" },
-	}
-
-	local OLD = {
-		{ "139369275981139", "Jason Basic" },
-		{ "110355011987939", "Jason lunge" },
-		{ "132817836308238", "Jeff Basic" },
-		{ "129784271201071", "Jeff lunge" },
-		{ "78432063483146", "Abyssal Basic" },
-		{ "118907603246885", "Abyssal lunge" },
-		{ "80411309607666", "Abyssal S1" },
-		{ "122812055447896", "Veil lunge" },
-		{ "78935059863801", "Lama 78935" },
-		{ "109402730355822", "Lama 10940" },
-		{ "100014992013740", "Abyss s1 hub" },
-		{ "88848807662765", "Hidden s2 hub" },
-		{ "123809268724645", "Hidden s2 hub 2" },
-	}
-
-	local known = {}
-	local blockedIds = {}
-	local function addIds(list)
-		for _, v in ipairs(list) do
-			if not known[v[1]] then
-				local n = v[2]:lower()
-				known[v[1]] = { name = v[2], hold = n:find("lunge", 1, true) ~= nil }
-			end
-		end
+	local KNOWN = {}
+	local function add(hold, ids)
+		for id in ids:gmatch("%d+") do KNOWN[id] = hold end
 	end
-	addIds(KNOWN)
-	if USE_OLD_IDS then addIds(OLD) end
+	add(true, [[
+		129626174716003 93902163029544 104540716539347 113255068724446 125430111937587
+		117042998468241 84926129581106 105374834496520 115244153053858 135002183282873
+		127417297154354 110355011987939 129784271201071 118907603246885 122812055447896
+		129918027564423
+	]])
+	add(false, [[
+		113691709436161 75618342544502 79310600168078 74968262036854 82666958311998
+		98163597193511 101636125032002 133963973694098 81963230963908 111920872708571
+		106871536134254 138720291317243 130593238885843 121216847022485 83333467665074
+		139369275981139 132817836308238 78432063483146 80411309607666 78935059863801
+		109402730355822 100014992013740 95934119190708 108114231850675 77081789642514
+	]])
+
+	local IGNORE = {}
+	for id in ([[100367586546968 101213085150090 101443662521580 102055678391920 102273972677703 102489115945356 102746205979822 103299939715311 104192089592095 106198561585840 107600098059627 108276889954601 108779263502039 109928123357793 110360975271091 110392490296814 110413686590821 110466971021611 111223305405046 111229698330816 111354281712103 112166042383605 112772470739971 114470049776971 117070354890871 118019257172845 119227871808602 119596435929738 121108316060822 123801171615428 123809268724645 125224839697689 125750702 126081405469607 126526181422628 126751859125353 127223165212977 128241974219045 128777973 128853357 129423030 129423131 129669521834246 129967390 129967478 130204431712716 130585295123651 131249244284700 132353867344883 134008802601598 134088840518889 135029251763856 135388781922226 135598697094633 136365031119137 136962284480779 137370559437980 137846825408335 138045669415653 178130996 180435571 180435792 180436148 180436334 182393478 182435998 182436842 182436935 182491037 182491065 182491248 182491277 182491368 182491423 70400864844827 70489912882728 71001061734896 71705121963639 73255252744706 73681849513551 75762828906633 75857500533792 76822757630703 77483048584074 78719043959654 79390410596403 79965656177566 81486769001455 83873880822918 84093948968516 84404617799721 84678759985652 86266790353635 87436543050891 88454826739191 88658129956295 88848807662765 90019569445276 90081592895693 91021650846272 92098503722633 92099126728275 92115952589709 92125118598365 92303584765773 92431623965655 93136435416899 94178333159202 95496519823325 95866729029878 96930867285168 97791520639443 98397448432071 99210996402874]]):gmatch("%d+") do IGNORE[id] = true end
+
+	local NAME_KEYS = { "lunge", "attack", "swing", "slash" }
+	local NAME_SKIP = { "wipe", "wallhit", "parried", "stun", "recover", "break", "idle", "equip", "vault", "walk", "run", "firstperson" }
+	local BUSY = { "isVaulting", "isSliding", "isDroppingPallet", "isRepairing", "isHealing", "isUnhooking", "isExiting" }
 
 	local env = getgenv and getgenv() or _G
 	if env.SpyRangeStop then pcall(env.SpyRangeStop) end
 
-	local alive, enabled = true, false
+	local alive, enabled, faceCheck = true, false, true
 	local conns = {}
 	local hooked = setmetatable({}, { __mode = "k" })
-	local animOf = {}
+	local animators = {}
 	local recs = {}
-	local fireLog = {}
-	local lungeUntil = {}
-	local readyAt, lockUntil, ping = 0, 0, 0
+	local tracks = {}
+	local killerCache = {}
+	local nameCache = {}
+	local delayedUntil = {}
+	local readyAt, lockUntil, ping, lead = 0, 0, 0, 0.12
 	local dimAt, dimV = 0, nil
 	local brightSince, sawDim, stuckSince = nil, false, nil
 	local pressAt, resultAt = 0, 0
+
+	local function bind(signal, fn)
+		local c = signal:Connect(fn)
+		conns[#conns + 1] = c
+		return c
+	end
+
+	local function clearReady()
+		readyAt, lockUntil, sawDim, brightSince, stuckSince = 0, 0, false, nil, nil
+	end
 
 	task.spawn(function()
 		local ok, remote = pcall(function()
 			return ReplicatedStorage:WaitForChild("Remotes", 10):WaitForChild("Items", 10)
 				:WaitForChild("Parrying Dagger", 10):WaitForChild("parryResult", 10)
 		end)
-		if not ok or not remote then return end
-		remote.OnClientEvent:Connect(function(_, cooldown, permanent, reset, char)
+		if not ok or not remote or not alive then return end
+		bind(remote.OnClientEvent, function(_, cooldown, permanent, reset, char)
 			if char ~= nil and char ~= LP.Character then return end
 			sawDim, brightSince, stuckSince = false, nil, nil
 			resultAt = os.clock()
@@ -2506,10 +2481,6 @@ do
 		end)
 	end)
 
-	LP.CharacterAdded:Connect(function()
-		readyAt, lockUntil, brightSince, sawDim = 0, 0, nil, false
-	end)
-
 	local function dimNow()
 		local now = os.clock()
 		if now - dimAt < 0.03 then return dimV end
@@ -2519,21 +2490,18 @@ do
 		local frame = gen and gen:FindFirstChild("ItemFrame")
 		local mob = playerGui:FindFirstChild("Survivor-mob")
 		local controls = mob and mob:FindFirstChild("Controls")
-		local found, d = false, false
-		local function chk(i)
+		local found, dim = false, false
+		local function check(i)
 			if i and (i:IsA("ImageLabel") or i:IsA("ImageButton")) then
 				found = true
-				if i.ImageColor3.R < 0.5 then d = true end
+				if i.ImageColor3.R < 0.5 then dim = true end
 			end
 		end
-		chk(frame and frame:FindFirstChild("Gui"))
-		chk(controls and controls:FindFirstChild("Gui-mob"))
-		dimV = found and d or nil
+		check(frame and frame:FindFirstChild("Gui"))
+		check(controls and controls:FindFirstChild("Gui-mob"))
+		dimV = nil
+		if found then dimV = dim end
 		return dimV
-	end
-
-	local function clearReady()
-		readyAt, lockUntil, sawDim, brightSince, stuckSince = 0, 0, false, nil, nil
 	end
 
 	local function onCooldown()
@@ -2564,25 +2532,37 @@ do
 		return false
 	end
 
-	local function hasDagger(char)
-		for _, v in ipairs(char:GetChildren()) do
-			if v.Name:lower():find("parry", 1, true) then return true end
+	local function rootOf(char)
+		return char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+	end
+
+	local function isKiller(p)
+		local char = p.Character
+		if not char then return false end
+		local now = os.clock()
+		local c = killerCache[p]
+		if c and c.char == char and now - c.t < 1 then return c.v end
+		local v = (p.Team ~= nil and p.Team.Name:lower():find("killer", 1, true) ~= nil)
+			or CollectionService:HasTag(char, "Killer")
+			or char:FindFirstChild("Lookscriptkiller", true) ~= nil
+		killerCache[p] = { char = char, t = now, v = v }
+		return v
+	end
+
+	local function findDagger(parent)
+		if not parent then return nil end
+		for _, v in ipairs(parent:GetChildren()) do
+			if v.Name:lower():find("parry", 1, true) then return v end
 		end
-		return false
+		return nil
 	end
 
 	local function equipDagger()
 		local char = LP.Character
-		local bp = LP:FindFirstChildOfClass("Backpack")
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not (bp and hum) then return false end
-		for _, v in ipairs(bp:GetChildren()) do
-			if v:IsA("Tool") and v.Name:lower():find("parry", 1, true) then
-				pcall(function() hum:EquipTool(v) end)
-				return true
-			end
-		end
-		return false
+		local tool = findDagger(LP:FindFirstChildOfClass("Backpack"))
+		if not (hum and tool and tool:IsA("Tool")) then return false end
+		return pcall(hum.EquipTool, hum, tool)
 	end
 
 	local parryRemote
@@ -2594,35 +2574,30 @@ do
 	end
 	task.spawn(getParryRemote)
 
-	local function tapButton()
-		local sm = playerGui:FindFirstChild("Survivor-mob")
-		local ctl = sm and sm:FindFirstChild("Controls")
-		local b = ctl and ctl:FindFirstChild("Gui-mob")
-		if not b then return 0 end
+	local function signalFire(signal)
 		local n = 0
 		if getconnections then
-			local ok, list = pcall(getconnections, b.MouseButton1Down)
+			local ok, list = pcall(getconnections, signal)
 			if ok and list then
 				for _, c in ipairs(list) do
-					local f = c.Function
-					if f then n = n + 1; task.spawn(f) end
+					if c.Function then
+						n = n + 1
+						task.spawn(c.Function)
+					end
 				end
 			end
 		end
-		if n == 0 and firesignal and pcall(firesignal, b.MouseButton1Down) then n = 1 end
-		task.delay(0.01, function()
-			if getconnections then
-				local ok, list = pcall(getconnections, b.MouseButton1Up)
-				if ok and list then
-					for _, c in ipairs(list) do
-						local f = c.Function
-						if f then task.spawn(f) end
-					end
-					return
-				end
-			end
-			if firesignal then pcall(firesignal, b.MouseButton1Up) end
-		end)
+		if n == 0 and firesignal and pcall(firesignal, signal) then n = 1 end
+		return n
+	end
+
+	local function tapButton()
+		local mob = playerGui:FindFirstChild("Survivor-mob")
+		local controls = mob and mob:FindFirstChild("Controls")
+		local b = controls and controls:FindFirstChild("Gui-mob")
+		if not b then return 0 end
+		local n = signalFire(b.MouseButton1Down)
+		task.delay(0.01, signalFire, b.MouseButton1Up)
 		return n
 	end
 
@@ -2633,23 +2608,13 @@ do
 		local n = 0
 		if BUTTON_TAP or not sent then n = tapButton() end
 		if sent or n > 0 then return end
-		local char = LP.Character
-		if char then
-			for _, v in ipairs(char:GetChildren()) do
-				if v:IsA("Tool") and v.Name:lower():find("parry", 1, true) then
-					pcall(function() v:Activate() end)
-					break
-				end
-			end
-		end
+		local tool = findDagger(LP.Character)
+		if tool and tool:IsA("Tool") then pcall(tool.Activate, tool) end
 	end
-
-	local BUSY = { "isVaulting", "isSliding", "isDroppingPallet", "isRepairing", "isHealing", "isUnhooking", "isExiting" }
 
 	local function canParry()
 		local char = LP.Character
-		if not char or os.clock() < lockUntil then return false end
-		if onCooldown() then return false end
+		if not char or os.clock() < lockUntil or onCooldown() then return false end
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		local root = char:FindFirstChild("HumanoidRootPart")
 		if not hum or not root or hum.Health < hum.MaxHealth * 0.5 then return false end
@@ -2664,154 +2629,161 @@ do
 		return true
 	end
 
-	local function rootOf(char)
-		return char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
-	end
-
-	local function isKiller(p)
-		local ch = p.Character
-		return ch ~= nil and ch:FindFirstChild(KILLER_MARKER, true) ~= nil
-	end
-
-	local function afterPress(rec, dist)
+	local function afterPress()
 		pressAt = os.clock()
-		if DEBUG then print(string.format("[AutoParry] %s | dist %.1f | ping %d ms", rec.name, dist, ping * 1000)) end
+		local mine = pressAt
 		task.delay(0.7, function()
-			if alive and resultAt < pressAt and dimNow() ~= true then clearReady() end
+			if alive and pressAt == mine and resultAt < mine and dimNow() ~= true then clearReady() end
 		end)
 	end
 
-	local function tryPress(rec, kr, mr, now, dist)
-		if rec.fires >= MAX_FIRES or now - rec.lastTry < REFIRE then return end
-		local lg = fireLog[rec.plr]
-		if not lg or now - lg.t > FIRE_WINDOW then
-			lg = { t = now, n = 0 }
-			fireLog[rec.plr] = lg
-		end
-		if lg.n >= MAX_FIRES then return end
+	local function tryPress(rec, now)
+		if rec.fires >= MAX_FIRES or now - rec.lastTry < RETRY then return end
+		if rec.fires > 0 and resultAt >= rec.lastTry then return end
 		if not canParry() then return end
 		rec.lastTry = now
 		rec.fires = rec.fires + 1
-		lg.n = lg.n + 1
-		lockUntil = now + REFIRE
-		local mch = LP.Character
-		if mch and hasDagger(mch) then
+		lockUntil = now + LOCK
+		local char = LP.Character
+		if findDagger(char) then
 			fire()
-			afterPress(rec, dist)
+			afterPress()
 			return
 		end
 		task.spawn(function()
 			local ok = false
 			if AUTO_EQUIP and equipDagger() then
-				local w = os.clock()
-				while not hasDagger(mch) and os.clock() - w < 0.25 do RunService.Heartbeat:Wait() end
-				ok = hasDagger(mch)
+				local started = os.clock()
+				while not findDagger(char) and os.clock() - started < 0.25 do RunService.Heartbeat:Wait() end
+				ok = findDagger(char) ~= nil
 			end
 			if not ok then
-				rec.fires = rec.fires - 1
-				lg.n = lg.n - 1
-				lockUntil = 0
+				rec.fires, lockUntil = rec.fires - 1, 0
 				return
 			end
 			fire()
-			afterPress(rec, dist)
+			afterPress()
 		end)
 	end
 
-	local function process(rec, now, fresh)
-		local plr = rec.plr
-		if rec.isLunge then
-			if now > (lungeUntil[plr] or 0) then
-				if recs[plr] == rec then recs[plr] = nil end
-				return false
-			end
-		else
-			local tr = rec.tr
-			if (not fresh and not tr.IsPlaying and now - rec.start > 0.1) or now - rec.start > 4 then
-				if recs[tr] == rec then recs[tr] = nil end
-				return false
-			end
+	local function velocityOf(plr, root, now)
+		local h = tracks[plr]
+		if not h or h.root ~= root then
+			h = { root = root, pos = root.Position, t = now, v = Vector3.zero }
+			tracks[plr] = h
 		end
-		local mr = rootOf(LP.Character)
-		local kr = rootOf(plr.Character)
-		if not mr or not kr then return false end
-		local kp = kr.Position
-		local delta = mr.Position - kp
-		local dist = delta.Magnitude
-		local eff = dist
-		if PING_COMP and ping > 0 and dist > 0.001 then
-			local dir = delta.Unit
-			if rec.pp and now > rec.pt then
-				local v = (kp - rec.pp) / (now - rec.pt)
-				local c = v:Dot(dir) - mr.AssemblyLinearVelocity:Dot(dir)
-				rec.cl = (rec.cl or 0) * 0.5 + c * 0.5
-			end
-			rec.pp, rec.pt = kp, now
-			if (rec.cl or 0) > 0 then eff = dist - rec.cl * (ping + EARLY) end
+		local dt = now - h.t
+		if dt >= 0.05 then
+			local v = (root.Position - h.pos) / dt
+			h.v = v.Magnitude < 90 and v or Vector3.zero
+			h.pos, h.t = root.Position, now
 		end
-		local range = SPECIAL_RANGE[rec.id] or RANGE
-		local inRange = dist <= range
-		if rec.armed == nil then rec.armed = eff <= range + ARM_MARGIN end
-		if not rec.armed then
-			if (lungeUntil[plr] or 0) > now or (rec.cl or 0) > 8 then rec.armed = true else return inRange end
-		end
-		if not enabled or ROLE_KILLER then return inRange end
-		if eff <= range then
-			local hit = HIT_TIME[rec.id]
-			if hit and now - rec.start < hit - ping then return inRange end
-			tryPress(rec, kr, mr, now, dist)
-		end
-		return inRange
+		local asm = root.AssemblyLinearVelocity
+		return asm.Magnitude > h.v.Magnitude and asm or h.v
 	end
 
-	local nameInfo = {}
-	local function byName(plr, tr, anim, id)
-		local c = nameInfo[id]
-		if c == nil then
-			c = false
-			local n = ((anim.Name or "") .. " " .. (tr.Name or "")):lower()
-			local hit = false
-			for _, k in ipairs(NAME_KEYS) do
-				if n:find(k, 1, true) then hit = true break end
-			end
-			if hit then
-				c = { name = "Nama " .. (anim.Name or id), hold = n:find("lunge", 1, true) ~= nil }
-			end
-			nameInfo[id] = c
+	local sight = RaycastParams.new()
+	sight.FilterType = Enum.RaycastFilterType.Exclude
+	sight.RespectCanCollide = true
+
+	local function clearSight(from, to)
+		local ignore = {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p.Character then ignore[#ignore + 1] = p.Character end
 		end
-		if c and isKiller(plr) then return c end
-		return nil
+		sight.FilterDescendantsInstances = ignore
+		local hit = workspace:Raycast(from, to - from, sight)
+		return not hit or hit.Instance.Transparency > 0.9
+	end
+
+	local function facing(kr, target)
+		local look = kr.CFrame.LookVector
+		local to = target - kr.Position
+		look, to = Vector3.new(look.X, 0, look.Z), Vector3.new(to.X, 0, to.Z)
+		if look.Magnitude < 0.01 or to.Magnitude < 0.01 then return true end
+		return look.Unit:Dot(to.Unit) >= FACE_DOT
+	end
+
+	local function process(rec, now)
+		if rec.done or not enabled or ROLE_KILLER then return end
+		local char = rec.plr.Character
+		local mr, kr = rootOf(LP.Character), rootOf(char)
+		if not mr or not kr then return end
+
+		local elapsed = now - rec.start
+		local delayed = DELAYED[rec.id]
+		local limit = SWING_WINDOW
+		if delayed then
+			limit = delayed.to
+		elseif rec.hold then
+			limit = HOLD_WINDOW * (tonumber(char:GetAttribute("lungeboost")) or 1) + 0.6
+		end
+		if elapsed > limit then
+			rec.done = true
+			return
+		end
+		if delayed and elapsed < delayed.from - ping then return end
+
+		local delta = mr.Position - kr.Position
+		local dist = delta.Magnitude
+		local closing = 0
+		if dist > 0.01 then
+			closing = (velocityOf(rec.plr, kr, now) - mr.AssemblyLinearVelocity):Dot(delta / dist)
+		end
+		local eff = dist - math.max(closing, 0) * lead
+		local range = SPECIAL_RANGE[rec.id] or RANGE
+		if eff > range then return end
+		if rec.hold and eff > HOLD_NEAR and closing < HOLD_CLOSING then return end
+		if dist > POINT_BLANK then
+			if faceCheck and not facing(kr, mr.Position) then return end
+			if not clearSight(kr.Position, mr.Position) then return end
+		end
+		tryPress(rec, now)
+	end
+
+	local function newRec(plr, id, hold, start)
+		return { plr = plr, id = id, hold = hold, start = start, fires = 0, lastTry = -math.huge, done = false }
+	end
+
+	local function byName(anim, tr, id)
+		local c = nameCache[id]
+		if c ~= nil then return c end
+		local n = (anim.Name .. " " .. tr.Name):lower()
+		local found = false
+		for _, k in ipairs(NAME_KEYS) do
+			if n:find(k, 1, true) then found = true break end
+		end
+		for _, k in ipairs(NAME_SKIP) do
+			if n:find(k, 1, true) then found = false break end
+		end
+		c = false
+		if found then c = { hold = n:find("lunge", 1, true) ~= nil } end
+		nameCache[id] = c
+		return c
 	end
 
 	local function onAnim(plr, tr, isEvent)
+		if not isEvent and (recs[tr] or not tr.IsPlaying) then return end
 		local anim = tr.Animation
-		local id = anim and tostring(anim.AnimationId):match("%d+")
-		local info = id and known[id]
-		if not info and NAME_DETECT and id and not blockedIds[id] then info = byName(plr, tr, anim, id) end
-		if not info then return end
-		local rec = recs[tr]
-		if not isEvent then
-			if rec or not tr.IsPlaying then return end
-			if not info.hold and tr.TimePosition > 0.6 then return end
+		local id = anim and anim.AnimationId:match("%d+")
+		if not id or IGNORE[id] then return end
+		local hold = KNOWN[id]
+		if hold == nil then
+			local named = byName(anim, tr, id)
+			if not named then return end
+			hold = named.hold
 		end
+		if not isKiller(plr) then return end
 		local now = os.clock()
-		if rec then
-			rec.start, rec.fires, rec.lastTry, rec.armed, rec.losT, rec.pp, rec.cl = now, 0, -math.huge, nil, -math.huge, nil, 0
-		else
-			rec = { plr = plr, tr = tr, id = id, name = info.name, start = now, fires = 0, lastTry = -math.huge, armed = nil, losT = -math.huge, losB = false }
-			recs[tr] = rec
-			local c
-			c = tr.Stopped:Connect(function()
-				if recs[tr] == rec then recs[tr] = nil end
-				if c then c:Disconnect() end
-			end)
-		end
-		process(rec, now, true)
+		local speed = tr.Speed > 0.05 and tr.Speed or 1
+		local rec = newRec(plr, id, hold, now - tr.TimePosition / speed)
+		recs[tr] = rec
+		if DELAYED[id] then delayedUntil[plr] = now + DELAYED[id].to end
+		process(rec, now)
 	end
 
 	local function onLunge(...)
 		if not alive or not enabled or ROLE_KILLER then return end
-		local now = os.clock()
 		local list = {}
 		for i = 1, select("#", ...) do
 			local a = select(i, ...)
@@ -2829,16 +2801,13 @@ do
 				if p ~= LP and isKiller(p) then list[#list + 1] = p end
 			end
 		end
+		local now = os.clock()
 		for _, p in ipairs(list) do
-			lungeUntil[p] = now + LUNGE_TIME
-			local rec = recs[p]
-			if rec then
-				rec.start, rec.fires, rec.lastTry, rec.armed, rec.pp, rec.cl = now, 0, -math.huge, true, nil, 0
-			else
-				rec = { plr = p, isLunge = true, id = "lunge", name = "Lunge", start = now, fires = 0, lastTry = -math.huge, armed = true, losT = -math.huge, losB = false }
+			if now > (delayedUntil[p] or 0) then
+				local rec = newRec(p, "lunge", true, now)
 				recs[p] = rec
+				process(rec, now)
 			end
-			process(rec, now, true)
 		end
 	end
 
@@ -2847,55 +2816,75 @@ do
 		local att = remotes and remotes:WaitForChild("Attacks", 30)
 		local lunge = att and att:WaitForChild("Lunge", 30)
 		if lunge and alive and (lunge:IsA("RemoteEvent") or lunge:IsA("UnreliableRemoteEvent")) then
-			conns[#conns + 1] = lunge.OnClientEvent:Connect(onLunge)
+			bind(lunge.OnClientEvent, onLunge)
 		end
 	end)
 
 	local function hookAnimator(an, plr)
 		if hooked[an] then return end
 		hooked[an] = true
-		animOf[plr] = animOf[plr] or setmetatable({}, { __mode = "k" })
-		animOf[plr][an] = true
-		conns[#conns + 1] = an.AnimationPlayed:Connect(function(tr)
+		animators[plr] = animators[plr] or setmetatable({}, { __mode = "k" })
+		animators[plr][an] = true
+		bind(an.AnimationPlayed, function(tr)
 			if alive and enabled and not ROLE_KILLER then onAnim(plr, tr, true) end
 		end)
 	end
+
 	local function hookChar(plr, char)
 		local function try(d)
 			if d:IsA("Animator") then hookAnimator(d, plr) end
 		end
+		bind(char.DescendantAdded, try)
 		for _, d in ipairs(char:GetDescendants()) do try(d) end
-		conns[#conns + 1] = char.DescendantAdded:Connect(try)
 	end
+
 	local function hookPlayer(plr)
 		if plr == LP then return end
 		if plr.Character then task.spawn(hookChar, plr, plr.Character) end
-		conns[#conns + 1] = plr.CharacterAdded:Connect(function(c) hookChar(plr, c) end)
+		bind(plr.CharacterAdded, function(c) hookChar(plr, c) end)
 	end
+
 	for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
-	conns[#conns + 1] = Players.PlayerAdded:Connect(hookPlayer)
-	conns[#conns + 1] = Players.PlayerRemoving:Connect(function(p)
-		animOf[p], fireLog[p], lungeUntil[p], recs[p] = nil, nil, nil, nil
+	bind(Players.PlayerAdded, hookPlayer)
+	bind(Players.PlayerRemoving, function(p)
+		animators[p], killerCache[p], tracks[p], recs[p], delayedUntil[p] = nil, nil, nil, nil, nil
 	end)
 
 	local function hookSelf(char)
 		local hum = char:WaitForChild("Humanoid", 8)
-		if not hum then return end
+		if not hum or not alive then return end
 		local last = hum.Health
-		conns[#conns + 1] = hum.HealthChanged:Connect(function(h)
+		bind(hum.HealthChanged, function(h)
 			if h < last and os.clock() - pressAt < 1.2 and dimNow() ~= true then clearReady() end
 			last = h
 		end)
 	end
 	if LP.Character then task.spawn(hookSelf, LP.Character) end
-	conns[#conns + 1] = LP.CharacterAdded:Connect(hookSelf)
+	bind(LP.CharacterAdded, function(char)
+		clearReady()
+		hookSelf(char)
+	end)
 
-	local function scan()
+	local pingAcc = 0.5
+	bind(RunService.Heartbeat, function(dt)
+		if not alive or not enabled then return end
+		pingAcc = pingAcc + dt
+		if pingAcc >= 0.5 then
+			pingAcc = 0
+			local ok, v = pcall(LP.GetNetworkPing, LP)
+			if ok and type(v) == "number" then
+				ping = math.clamp(v, 0, 0.3)
+				lead = math.clamp(ping + 0.08, 0.1, 0.3)
+			end
+		end
+		if ROLE_KILLER then return end
 		local mr = rootOf(LP.Character)
 		if not mr then return end
-		for p, set in pairs(animOf) do
+		local now = os.clock()
+		for p, set in pairs(animators) do
 			local kr = rootOf(p.Character)
-			if kr and (kr.Position - mr.Position).Magnitude <= 45 then
+			if kr and (kr.Position - mr.Position).Magnitude <= 45 and isKiller(p) then
+				velocityOf(p, kr, now)
 				for an in pairs(set) do
 					if an.Parent then
 						for _, t in ipairs(an:GetPlayingAnimationTracks()) do onAnim(p, t, false) end
@@ -2903,126 +2892,108 @@ do
 				end
 			end
 		end
-	end
-
-	local pAcc, sAcc = 0.5, 0
-	conns[#conns + 1] = RunService.Heartbeat:Connect(function(dt)
-		if not alive or not enabled then return end
-		pAcc = pAcc + dt
-		if pAcc >= 0.5 then
-			pAcc = 0
-			local ok, v = pcall(LP.GetNetworkPing, LP)
-			if ok and type(v) == "number" then ping = math.clamp(v, 0, 0.4) end
+		for key, rec in pairs(recs) do
+			if rec.id ~= "lunge" and not key.IsPlaying and now - rec.start > 0.1 then
+				recs[key] = nil
+			elseif rec.id == "lunge" and rec.done then
+				recs[key] = nil
+			else
+				process(rec, now)
+			end
 		end
-		if ROLE_KILLER then return end
-		sAcc = sAcc + dt
-		scan()
-		local now = os.clock()
-		for _, rec in pairs(recs) do process(rec, now, false) end
 	end)
 
-	local Ring = { Circle = true, Color = Color3.fromRGB(255, 255, 255), Folder = nil, Parts = nil, RayParams = nil, RayChar = nil }
-	local function AP_DestroyRing()
-		if Ring.Folder then pcall(function() Ring.Folder:Destroy() end); Ring.Folder = nil end
-		Ring.Parts = nil
+	local Ring = { Circle = true, Color = Color3.fromRGB(255, 255, 255), Folder = nil, Parts = nil, RayChar = nil, Range = nil, DyAt = -10, Dy = -2.9, Cf = {}, Off = {} }
+	local ringRay = RaycastParams.new()
+	ringRay.FilterType = Enum.RaycastFilterType.Exclude
+	ringRay.RespectCanCollide = true
+
+	local function destroyRing()
+		if Ring.Folder then pcall(function() Ring.Folder:Destroy() end) end
+		Ring.Folder, Ring.Parts, Ring.Range = nil, nil, nil
 	end
-	local function AP_EnsureRing()
+
+	local function updateRing(hrp, char)
 		local cam = workspace.CurrentCamera
-		if not cam then return nil end
-		if Ring.Folder and Ring.Folder.Parent == cam then return Ring.Parts end
-		AP_DestroyRing()
-		local f = Instance.new("Folder"); f.Name = "AP_Ring"; f.Parent = cam; Ring.Folder = f
-		local segs = {}
-		for i = 1, 32 do
-			local p = Instance.new("Part")
-			p.Name = "Seg_" .. i; p.Anchored = true; p.CanCollide = false; p.CanQuery = false; p.CanTouch = false; p.CastShadow = false
-			p.Material = Enum.Material.Neon; p.Size = Vector3.new(1, 0.05, 0.18); p.Color = Ring.Color; p.Transparency = 0.35
-			p.Parent = f
-			segs[i] = p
+		if not cam then return end
+		if not Ring.Folder or Ring.Folder.Parent ~= cam then
+			destroyRing()
+			local f = Instance.new("Folder")
+			f.Name = "AP_Ring"
+			f.Parent = cam
+			local parts = {}
+			for i = 1, 32 do
+				local p = Instance.new("Part")
+				p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+				p.Material, p.Color, p.Transparency = Enum.Material.Neon, Ring.Color, 0.35
+				p.Parent = f
+				parts[i] = p
+			end
+			Ring.Folder, Ring.Parts = f, parts
 		end
-		Ring.Parts = segs
-		return segs
-	end
-	local function AP_GroundDy(hrp, myChar)
-		if not Ring.RayParams then
-			Ring.RayParams = RaycastParams.new()
-			Ring.RayParams.FilterType = Enum.RaycastFilterType.Exclude
-			Ring.RayParams.RespectCanCollide = true
-		end
-		if Ring.RayChar ~= myChar then
-			Ring.RayChar = myChar
-			Ring.RayParams.FilterDescendantsInstances = myChar and { myChar } or {}
-		end
-		local res = workspace:Raycast(hrp.Position, Vector3.new(0, -30, 0), Ring.RayParams)
-		if res then return (res.Position.Y + 0.1) - hrp.Position.Y end
-		return -2.9
-	end
-	local AP_RC = { range = nil, parts = nil, mx = {}, mz = {}, rot = {}, cfs = {}, dy = 0, dyAt = -10 }
-	local function AP_UpdateRing(hrp, myChar, range)
-		local parts = AP_EnsureRing()
-		if not parts then return end
-		local rc = AP_RC
-		if rc.range ~= range or rc.parts ~= parts then
-			rc.range = range; rc.parts = parts
-			local step = (2 * math.pi) / 32
+		if Ring.Range ~= RANGE then
+			Ring.Range = RANGE
+			local step = math.pi * 2 / 32
 			for i = 1, 32 do
 				local a0 = (i - 1) * step
 				local a1 = a0 + step * 0.7
-				local p0x, p0z = math.cos(a0) * range, math.sin(a0) * range
-				local p1x, p1z = math.cos(a1) * range, math.sin(a1) * range
-				local dx, dz = p1x - p0x, p1z - p0z
-				rc.mx[i], rc.mz[i] = (p0x + p1x) / 2, (p0z + p1z) / 2
-				rc.rot[i] = CFrame.Angles(0, -math.atan2(dz, dx), 0)
-				parts[i].Size = Vector3.new(math.sqrt(dx * dx + dz * dz), 0.05, 0.18)
-				parts[i].Color = Ring.Color
+				local p0 = Vector3.new(math.cos(a0), 0, math.sin(a0)) * RANGE
+				local p1 = Vector3.new(math.cos(a1), 0, math.sin(a1)) * RANGE
+				local d = p1 - p0
+				Ring.Off[i] = CFrame.new((p0 + p1) / 2) * CFrame.Angles(0, -math.atan2(d.Z, d.X), 0)
+				Ring.Parts[i].Size = Vector3.new(d.Magnitude, 0.05, 0.18)
 			end
 		end
 		local now = os.clock()
-		if now - rc.dyAt >= 0.12 then rc.dyAt = now; rc.dy = AP_GroundDy(hrp, myChar) end
-		local pos = hrp.Position
-		local baseY = pos.Y + rc.dy
-		for i = 1, 32 do rc.cfs[i] = CFrame.new(pos.X + rc.mx[i], baseY, pos.Z + rc.mz[i]) * rc.rot[i] end
-		if not pcall(workspace.BulkMoveTo, workspace, parts, rc.cfs, Enum.BulkMoveMode.FireCFrameChanged) then
-			for i = 1, 32 do parts[i].CFrame = rc.cfs[i] end
+		if now - Ring.DyAt >= 0.12 then
+			Ring.DyAt = now
+			if Ring.RayChar ~= char then
+				Ring.RayChar = char
+				ringRay.FilterDescendantsInstances = { char }
+			end
+			local res = workspace:Raycast(hrp.Position, Vector3.new(0, -30, 0), ringRay)
+			Ring.Dy = res and (res.Position.Y + 0.1 - hrp.Position.Y) or -2.9
 		end
+		local base = CFrame.new(hrp.Position + Vector3.new(0, Ring.Dy, 0))
+		for i = 1, 32 do Ring.Cf[i] = base * Ring.Off[i] end
+		workspace:BulkMoveTo(Ring.Parts, Ring.Cf, Enum.BulkMoveMode.FireCFrameChanged)
 	end
 
-	local ringConn = RunService.Heartbeat:Connect(function()
-		if not alive then return end
+	bind(RunService.Heartbeat, function()
 		local char = LP.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if Ring.Circle and enabled and not ROLE_KILLER and hrp then
-			pcall(AP_UpdateRing, hrp, char, RANGE)
+		if alive and Ring.Circle and enabled and not ROLE_KILLER and hrp then
+			pcall(updateRing, hrp, char)
 		elseif Ring.Folder then
-			AP_DestroyRing()
+			destroyRing()
 		end
 	end)
 
 	env.SpyRangeStop = function()
 		alive = false
 		for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-		ringConn:Disconnect()
-		AP_DestroyRing()
+		destroyRing()
 	end
 	pcall(function() gui.Destroying:Connect(env.SpyRangeStop) end)
 
-	local NP_Row = Add("Auto Parry")
-	NP_Row:Toggle(false, function(state)
+	local Row = Add("Auto Parry")
+	Row:Toggle(false, function(state)
 		enabled = state
 		if not state then
-			for k in pairs(recs) do recs[k] = nil end
-			AP_DestroyRing()
+			table.clear(recs)
+			destroyRing()
 		end
 	end)
-	NP_Row:Stepper({ Min = 5, Max = 12, Step = 1, Default = 12 }, function(v) RANGE = v end)
-	NP_Row:Check("Range Parry", true, function(v)
+	Row:Stepper({ Min = 5, Max = 15, Step = 1, Default = 12 }, function(v) RANGE = v end)
+	Row:Check("Range Parry", true, function(v)
 		Ring.Circle = v
-		if not v then AP_DestroyRing() end
+		if not v then destroyRing() end
 	end)
-	NP_Row:Color(Color3.fromRGB(255, 255, 255), function(c)
+	Row:Check("Face Check", true, function(v) faceCheck = v end)
+	Row:Color(Ring.Color, function(c)
 		Ring.Color = c
 		if Ring.Parts then
-			for _, seg in ipairs(Ring.Parts) do pcall(function() seg.Color = c end) end
+			for _, p in ipairs(Ring.Parts) do p.Color = c end
 		end
 	end)
 end
@@ -3603,22 +3574,20 @@ do
 	local ICON_MAJU = "rbxassetid://112793514493972"
 	local ICON_MUNDUR = "rbxassetid://119778426923673"
 	local SPEED = 16
-	local AMP = math.rad(9)
-	local LEG = math.rad(26)
-	local FREQ = 2.2
+	local AMP = math.rad(25)
+	local LEG = math.rad(35)
+	local FREQ = 6
 	local FACE_CAMERA_MAJU = true
-	local TURN = 0.85
-	local TURN_RATE = math.rad(300)
-	local DIR_SMOOTH = 10
-	local LEAN = math.rad(6)
-	local ROLL = math.rad(3)
-	local ARM = math.rad(20)
-	local TWIST = math.rad(8)
+	local TURN = 1
+	local LEAN = math.rad(8)
+	local ROLL = math.rad(5)
+	local ARM = math.rad(30)
+	local TWIST = math.rad(12)
 	local HEAD = 0.6
 	local SAVE_FILE = "FluxHub_Moonwalk.json"
 	local WIN_W, WIN_H = 240, 204
 
-	local MW = { Enabled = false, Open = false, Stack = {}, Held = {}, Btns = {}, Conn = nil, Saved = nil, Joints = nil, Steer = 0, SteerV = 0, Lean = 0, LeanV = 0, Pos = nil, LastKiller = false, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Phase = 0, Ramp = 0, Seed = 0, Dir = Vector3.zero, SpeedF = 0 }
+	local MW = { Enabled = false, Open = false, Stack = {}, Held = {}, Btns = {}, Conn = nil, Saved = nil, Joints = nil, Steer = 0, SteerV = 0, Lean = 0, LeanV = 0, Pos = nil, LastKiller = false, Container = nil, ScaleObj = nil, E = nil, Btn = 56, Gap = 16, Yaw = 0, YawV = 0, Off = 0, OffV = 0, Phase = 0, Ramp = 0, Seed = 0 }
 
 	local function saveCfg()
 		if type(writefile) ~= "function" then return false end
@@ -3717,25 +3686,6 @@ do
 	end
 	local clearHeld
 
-	local CS = game:GetService("CollectionService")
-	local BLOCK_CI = { "isVaulting", "isSliding", "isDroppingPallet", "isRepairing", "isHealing", "isUnhooking", "isExiting" }
-	local BLOCK_CHAR = { "IsCarried", "IsHooked", "Trapped", "Knocked" }
-
-	local function blockedState(char, hrp)
-		if LP:GetAttribute("IsDead") then return true end
-		for _, a in ipairs(BLOCK_CHAR) do
-			if char:GetAttribute(a) == true then return true end
-		end
-		local ci = char:FindFirstChild("CheckInterractable")
-		if ci then
-			for _, a in ipairs(BLOCK_CI) do
-				if ci:GetAttribute(a) == true then return true end
-			end
-		end
-		if hrp and CS:HasTag(hrp, "doing action") then return true end
-		return false
-	end
-
 	local function step(dt)
 		dt = math.min(dt, 0.05)
 		if MW.LastKiller ~= ROLE_KILLER then
@@ -3743,11 +3693,10 @@ do
 			if ROLE_KILLER then clearHeld() end
 			if MW.Container then MW.Container.Visible = (MW.Enabled and not ROLE_KILLER) or MW.Open end
 		end
+		local mode = (not ROLE_KILLER) and MW.Stack[#MW.Stack] or nil
 		local char = LP.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		local mode = (not ROLE_KILLER) and MW.Stack[#MW.Stack] or nil
-		if mode and char and blockedState(char, hrp) then mode = nil end
 		if not (mode and hum and hrp and hum.Health > 0) then
 			if MW.Saved then restore() end
 			return
@@ -3765,8 +3714,6 @@ do
 			MW.Phase = math.random() * math.pi * 2
 			MW.Ramp = 0
 			MW.Seed = math.random() * 100
-			MW.Dir = Vector3.zero
-			MW.SpeedF = 0
 		end
 		hum.AutoRotate = false
 		if hum.WalkSpeed ~= SPEED then hum.WalkSpeed = SPEED end
@@ -3779,34 +3726,29 @@ do
 			if v.Magnitude > 0.01 then rf = v.Unit end
 		end
 		local mv = hum.MoveDirection
-		MW.Dir = MW.Dir:Lerp(Vector3.new(mv.X, 0, mv.Z), 1 - math.exp(-DIR_SMOOTH * dt))
+		local fm = Vector3.new(mv.X, 0, mv.Z)
 		local side = 0
-		if rf then side = math.clamp(MW.Dir:Dot(rf), -1, 1) end
-		local vel = hrp.AssemblyLinearVelocity
-		local sp = math.clamp(Vector3.new(vel.X, 0, vel.Z).Magnitude / SPEED, 0, 1)
-		MW.SpeedF = MW.SpeedF + (sp - MW.SpeedF) * (1 - math.exp(-8 * dt))
-		MW.Steer, MW.SteerV = spring(MW.Steer, MW.SteerV, -math.asin(side), 9, dt)
+		if rf and fm.Magnitude > 0.1 then side = math.clamp(fm.Unit:Dot(rf), -1, 1) end
+		MW.Steer, MW.SteerV = spring(MW.Steer, MW.SteerV, -math.asin(side), 14, dt)
 
 		local f = camFlat()
 		if f then
 			local faceCam = (mode == "maju") == FACE_CAMERA_MAJU
-			local tgt = yawOf(faceCam and -f or f) + (faceCam and 1 or -1) * MW.Steer * TURN
-			local d = wrap(MW.Yaw - tgt)
-			local nd, nv = spring(d, MW.YawV, 0, 12, dt)
-			local delta = wrap(tgt + nd - MW.Yaw)
-			local maxStep = TURN_RATE * dt
-			MW.Yaw = MW.Yaw + math.clamp(delta, -maxStep, maxStep)
+			local target = yawOf(faceCam and -f or f) + (faceCam and 1 or -1) * MW.Steer * TURN
+			local d = wrap(MW.Yaw - target)
+			local nd, nv = spring(d, MW.YawV, 0, 22, dt)
+			MW.Yaw = target + nd
 			MW.YawV = nv
 		end
 
 		local t = os.clock()
-		local freq = FREQ * (0.55 + 0.45 * MW.SpeedF) * (1 + 0.12 * math.noise(MW.Seed, t * 0.5, 0))
-		if MW.SpeedF > 0.05 then MW.Phase = MW.Phase + math.pi * 2 * freq * dt end
-		local amp = AMP * MW.SpeedF * (1 + 0.15 * math.noise(MW.Seed + 11, t * 0.6, 0))
-		MW.Ramp = math.min(1, MW.Ramp + dt * 4)
-		local want = math.sin(MW.Phase) * amp * MW.Ramp
-		MW.Off, MW.OffV = spring(MW.Off, MW.OffV, want, 18, dt)
-		MW.Lean, MW.LeanV = spring(MW.Lean, MW.LeanV, side * LEAN * MW.SpeedF, 14, dt)
+		local freq = FREQ * (1 + 0.28 * math.noise(MW.Seed, t * 0.7, 0))
+		MW.Phase = MW.Phase + math.pi * 2 * freq * dt
+		local amp = AMP * (1 + 0.4 * math.noise(MW.Seed + 11, t * 0.9, 0))
+		MW.Ramp = math.min(1, MW.Ramp + dt * 7)
+		local want = math.clamp(math.sin(MW.Phase) * 1.35, -1, 1) * amp * MW.Ramp
+		MW.Off, MW.OffV = spring(MW.Off, MW.OffV, want, 38, dt)
+		MW.Lean, MW.LeanV = spring(MW.Lean, MW.LeanV, side * LEAN * MW.Ramp, 16, dt)
 
 		local n = math.clamp(MW.Off / AMP, -1.25, 1.25)
 		local tilt = CFrame.identity
@@ -4009,47 +3951,6 @@ do
 	MW_Row:Toggle(false, setEnabled)
 	MW_Row:Button({ "Settings" }, function() setOpen(not MW.Open) end)
 end
-
--- FAST SLIDE
-do
-	local DEBUG = true
-	local FS = { Enabled = false, Hooked = false }
-
-	local function install()
-		if FS.Hooked then return true end
-		if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
-		local old
-		local function handler(self, ...)
-			if FS.Enabled and not ROLE_KILLER and typeof(self) == "Instance" then
-				local m = getnamecallmethod()
-				if m == "FireServer" or m == "Fire" then
-					local n = self.Name
-					if n == "PalletSlideEvent" or n == "Slidebindable" then
-						local p = table.pack(...)
-						if DEBUG then print("[FastSlide]", n, "fast =", tostring(p[2])) end
-						if typeof(p[1]) == "Instance" and p[2] == false then
-							p[2] = true
-							return old(self, table.unpack(p, 1, p.n))
-						end
-					end
-				end
-			end
-			return old(self, ...)
-		end
-		old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
-		FS.Hooked = true
-		return true
-	end
-
-	local FS_Row = Add("Fast Slide")
-	FS_Row:Toggle(false, function(state)
-		FS.Enabled = state
-		if state and not install() then
-			warn("[FastSlide] executor tidak support hookmetamethod")
-		end
-	end)
-end
-
 
 -- ============================================================
 -- FAST VAULT (integrasi Flux Hub + Panel)
@@ -5161,107 +5062,6 @@ do
 		end
 	end)
 end
-
--- FAST BREAK PALLET + GENERATOR (tab Killer)
-do
-	local LP = Players.LocalPlayer
-	local DEBUG = true
-	local MAX_TIME = 6
-
-	local FB = {
-		Gen = { Enabled = false, Speed = 2, Start = "BreakGenEvent", End = "BreakGenCommit", Names = { BreakGenEvent = true, BreakGenMarker = true, BreakGenCommit = true } },
-		Pal = { Enabled = false, Speed = 2, Start = "PalletShake", End = "PalletBreakCommit", Names = { PalletShake = true, PalletBreakMarker = true, PalletBreakCommit = true, ["Destroy-Global"] = true } },
-		Hooked = false, Active = nil, Orig = {},
-	}
-
-	local function isAction(p)
-		return p == Enum.AnimationPriority.Action or p == Enum.AnimationPriority.Action2 or p == Enum.AnimationPriority.Action3 or p == Enum.AnimationPriority.Action4
-	end
-
-	local function finish()
-		FB.Active = nil
-		for tr, orig in pairs(FB.Orig) do
-			pcall(function() if tr.IsPlaying then tr:AdjustSpeed(orig) end end)
-		end
-		FB.Orig = {}
-	end
-
-	local function apply(a)
-		local char = LP.Character
-		local an = char and char:FindFirstChildWhichIsA("Animator", true)
-		if not an then return end
-		for _, tr in ipairs(an:GetPlayingAnimationTracks()) do
-			if FB.Orig[tr] == nil and not tr.Looped and isAction(tr.Priority) and tr.TimePosition < 1.2 then
-				FB.Orig[tr] = tr.Speed
-				tr:AdjustSpeed(tr.Speed * a.speed)
-			end
-		end
-	end
-
-	local function begin(cfg)
-		local cur = FB.Active
-		if cur and cur.cfg == cfg and os.clock() - cur.t0 < MAX_TIME then return end
-		if cur then finish() end
-		local a = { cfg = cfg, speed = cfg.Speed, t0 = os.clock() }
-		FB.Active = a
-		apply(a)
-		task.spawn(function()
-			while FB.Active == a and os.clock() - a.t0 < MAX_TIME and ROLE_KILLER and cfg.Enabled do
-				apply(a)
-				RunService.Heartbeat:Wait()
-			end
-			if FB.Active == a then finish() end
-		end)
-	end
-
-	local function install()
-		if FB.Hooked then return true end
-		if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
-		local old
-		local function handler(self, ...)
-			if ROLE_KILLER and (FB.Gen.Enabled or FB.Pal.Enabled) and typeof(self) == "Instance" then
-				if getnamecallmethod() == "FireServer" then
-					local n = self.Name
-					local cfg = nil
-					if FB.Gen.Enabled and FB.Gen.Names[n] then
-						cfg = FB.Gen
-					elseif FB.Pal.Enabled and FB.Pal.Names[n] then
-						cfg = FB.Pal
-					end
-					if cfg then
-						if DEBUG then print("[FastBreak]", n, "x" .. tostring(cfg.Speed)) end
-						if n == cfg.Start then
-							task.defer(begin, cfg)
-						elseif n == cfg.End and FB.Active and FB.Active.cfg == cfg then
-							task.defer(finish)
-						end
-					end
-				end
-			end
-			return old(self, ...)
-		end
-		old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
-		FB.Hooked = true
-		return true
-	end
-
-	local function setup(cfg, name)
-		local row = Add(name)
-		row:Toggle(false, function(state)
-			cfg.Enabled = state
-			if state then
-				if not install() then warn("[FastBreak] executor tidak support hookmetamethod") end
-			elseif FB.Active and FB.Active.cfg == cfg then
-				finish()
-			end
-		end)
-		row:Stepper({ Min = 1, Max = 5, Step = 0.1, Decimals = 1, Default = 2 }, function(v) cfg.Speed = v end)
-	end
-
-	setup(FB.Pal, "Fast Break Pallet")
-	setup(FB.Gen, "Fast Break Generator")
-end
-
 
 -- ============================================================
 -- AIM BUTCHER (Improved: Smooth Silent Snap on Release)
